@@ -10,7 +10,16 @@
 			"database_id": "d1ab1a16-5b6c-42bd-a03c-90962ec9d921",
 			"migrations_dir": "../migrations"
 		}
-	]
+	],
+	"r2_buckets": [
+		{
+			"binding": "MEDIA",
+			"bucket_name": "gurat-media"
+		}
+	],
+	"images": {
+		"binding": "IMAGES"
+	}
 	// No `vars` block: dashboard is the single source of truth
 	// (MCP_BEARER_TOKEN is a secret, set via `wrangler secret put`).
 	// Same 2026-11-18 rule as the main Worker — a `vars` block here

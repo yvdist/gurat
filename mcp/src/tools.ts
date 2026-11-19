@@ -57,7 +57,11 @@ function row(p: AdminPost) {
 const DRAFT_ONLY_SUFFIX =
 	"DRAFTS ONLY — no publish tool exists. To revise a published post, ask the owner to unpublish it in /admin first, then edit the draft.";
 
-export function registerTools(server: McpServer, env: McpEnv): void {
+export function registerTools(
+	server: McpServer,
+	env: McpEnv,
+	deps?: ImageDeps,
+): void {
 	const db = createDb(env.DB);
 	const baseUrl = "";
 
@@ -200,6 +204,66 @@ export function registerTools(server: McpServer, env: McpEnv): void {
 	);
 
 	server.registerTool(
+		"add-image",
+		{
+			description:
+				"Attach an image to a draft: downloads an image server-side from allowlisted hosts only (picsum.photos, images.unsplash.com), derives 960+1600 WebP variants, stores them in R2 + D1. Returns { id } to use as figure attrs.mediaId or coverMediaId.",
+			inputSchema: z
+				.object({
+					imageUrl: z.string().url().max(2000),
+					alt: z.string().max(200).default(""),
+				})
+				.strict(),
+		},
+		async (args) => {
+			const result = await addImage(
+				db,
+				env,
+				{ imageUrl: args.imageUrl, alt: args.alt },
+				resolveImageDeps(env, deps),
+			);
+			if (result.ok) {
+				return {
+					content: [
+						{
+							type: "text" as const,
+							text: JSON.stringify({ id: result.value.id }),
+						},
+					],
+				};
+			}
+			const STATUS: Record<string, number> = {
+				"unallowed-host": 400,
+				"fetch-failed": 502,
+				"bad-mimetype": 400,
+				"too-large": 422,
+				"bad-dimensions": 422,
+				"width-mismatch": 422,
+				"aspect-mismatch": 422,
+				"transform-failed": 502,
+			};
+			const HINTS: Record<string, string> = {
+				"unallowed-host":
+					"Only picsum.photos and images.unsplash.com are allowed; ask the owner for another image or reuse an existing media id.",
+				"fetch-failed":
+					"The URL could not be fetched; verify it loads in a browser, then retry.",
+				"transform-failed":
+					"The image could not be resized; try a different source image.",
+			};
+			const status = STATUS[result.code] ?? 500;
+			const hint = HINTS[result.code];
+			const text =
+				result.detail !== undefined
+					? `${result.code}(${status}): ${result.detail}. ${hint ?? ""}`.trim()
+					: `${result.code}(${status})${hint ? `. ${hint}` : ""}`;
+			return {
+				content: [{ type: "text" as const, text }],
+				isError: true as const,
+			};
+		},
+	);
+
+	server.registerTool(
 		"list-tags",
 		{
 			description:
@@ -242,11 +306,9 @@ nodes, marks, or attrs fail with a path-aware zod error. Blocks:
 - blockquote: {"type":"blockquote","content":[Block]}
 - bulletList: {"type":"bulletList","content":[{"type":"listItem","content":[Block]}]}
 - orderedList: same shape with "orderedList"
-- codeBlock: {"type":"codeBlock","attrs":{"language":"..."},"content":[{"type":"text","text":"..."}]}
-  (code content is plain text nodes only — no marks)
-- horizontalRule: {"type":"horizontalRule"}
 - figure: {"type":"figure","attrs":{"mediaId":"...","alt":"...","caption":"...","layout":"inline"|"offset"|"wide"|"full"|"pair"|"triptych"}}
   mediaId must be a real media id (figures with unknown ids fail at render).
+  Obtain a mediaId via the add-image tool or reuse one listed in /admin → Media.
 - pullquote: {"type":"pullquote","content":[Block]}
 - footnote: {"type":"footnote","content":[Block]}
 
