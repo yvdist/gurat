@@ -101,17 +101,18 @@ describe("admin service", () => {
 		expect(result.err.detail).not.toBe("");
 	});
 
-	it("rejects duplicate slugs with 409", async () => {
+	it("rejects duplicate slugs with 409 globally", async () => {
 		const db = createDb(env.DB);
 		expect((await createPostService(db, newPost())).ok).toBe(true);
 		const dup = await createPostService(db, newPost({ title: "Other" }));
 		expect(dup.ok).toBe(false);
 		if (dup.ok) return;
 		expect(dup.err).toMatchObject({ code: "slug-conflict", status: 409 });
-		// Same slug in the other locale is fine.
-		expect((await createPostService(db, newPost({ locale: "id" }))).ok).toBe(
-			true,
+		const dupOtherLocale = await createPostService(
+			db,
+			newPost({ locale: "id" }),
 		);
+		expect(dupOtherLocale.ok).toBe(false);
 	});
 
 	it("concurrency 409 carries the live stamp; reload wins", async () => {
