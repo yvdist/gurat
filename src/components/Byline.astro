@@ -3,20 +3,21 @@
 // Clipboard script already lives in Base (`[data-copy-link]`); EMAIL is a
 // plain mailto: link to the owner contact address.
 import { type Locale, SITE } from "../config/site";
-import { localizePath, t } from "../i18n";
+import { t } from "../i18n";
 
 interface Props {
 	locale: Locale;
 	canonical: string;
 	email: string;
+	authorName?: string;
 }
 
-const { locale, canonical, email } = Astro.props;
+const { locale, canonical, email, authorName = SITE.name } = Astro.props;
 ---
 
 <div class="byline">
 	<p>
-		{t(locale, "post.writtenBy").replace("{name}", SITE.name)}
+		{t(locale, "post.writtenBy").replace("{name}", authorName)}
 	</p>
 	<div class="byline-actions">
 		<button
@@ -27,7 +28,7 @@ const { locale, canonical, email } = Astro.props;
 		>
 			{t(locale, "post.copyLink")}
 		</button>
-		<a class="mono" href={localizePath("/feed.xml", locale)}>{t(locale, "post.rss")}</a>
-		<a class="mono" href={`mailto:${email}`}>{t(locale, "post.email")}</a>
+		<a class="mono" href="/feed.xml">{t(locale, "post.rss")}</a>
+		{email !== "" && <a class="mono" href={`mailto:${email}`}>{t(locale, "post.email")}</a>}
 	</div>
 </div>

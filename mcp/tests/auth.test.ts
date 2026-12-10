@@ -55,6 +55,7 @@ describe("bearer auth", () => {
 			.map((t) => t.name)
 			.sort();
 		expect(names).toEqual([
+			"add-image",
 			"create-draft",
 			"get-post",
 			"list-posts",

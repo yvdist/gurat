@@ -1,11 +1,5 @@
 import { expect, test } from "@playwright/test";
 
-// Phase-7 header/CSP proof against seeded local D1 (production preview
-// server; admin assertions run in the `admin` project via the dev bypass).
-// The zero-violation listener is the hash-drift tripwire: any `Base.astro`
-// script edit changes the rendered bytes, the pinned hashes stop matching,
-// and this fails closed — intended.
-
 const BASELINE: Record<string, string> = {
 	"x-content-type-options": "nosniff",
 	"referrer-policy": "strict-origin-when-cross-origin",
@@ -17,7 +11,6 @@ function expectBaseline(headers: Record<string, string>) {
 	for (const [name, value] of Object.entries(BASELINE)) {
 		expect(headers[name], `header ${name}`).toBe(value);
 	}
-	// Fresh UUID per response.
 	expect(headers["x-request-id"], "x-request-id").toMatch(
 		/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/,
 	);
@@ -30,31 +23,44 @@ function expectBaseline(headers: Record<string, string>) {
 	return csp ?? "";
 }
 
-test("public pages carry baseline headers + hashed-script CSP", async ({
+test("public pages carry baseline headers + anti-drift hashed-script CSP", async ({
 	request,
 }) => {
 	for (const path of [
 		"/",
-		"/writing/no-014-photo-first",
-		"/id/",
-		"/id/writing/no-014-foto-dulu",
+		"/writing",
+		"/writing/menulis-pelan-di-sudut-internet-sendiri",
+		"/about",
+		"/tags",
+		"/search",
 		"/sitemap.xml",
 	]) {
 		const res = await request.get(path);
 		expect(res.status(), `GET ${path}`).toBe(200);
 		const csp = expectBaseline(res.headers());
-		// Pinned script hashes (Base head + body, archive filter); never
-		// 'unsafe-inline' for scripts.
-		expect(csp).toContain(
-			"'sha256-dSwg7v9xTCFke3R+41nP4qD5rE6ZATNcPk7sz5ezGzo='",
-		);
-		expect(csp).toContain(
-			"'sha256-kYp0tNaRAr0Yzje5Vr4q+iHQYhJOGNra4PMDuOTy2q8='",
-		);
-		expect(csp).toContain(
-			"'sha256-jXKUlkI8wuQbKndzQZBsccnIUWOmK/kmNuERq53aXEc='",
-		);
+		expect(csp).toContain("script-src 'self'");
 		expect(csp).not.toMatch(/script-src[^;]*'unsafe-inline'/);
+	}
+});
+
+test("legacy /id/* routes return 301 redirects to canonical paths", async ({
+	request,
+}) => {
+	const cases: [string, string][] = [
+		["/id/", "/"],
+		["/id/about", "/about"],
+		["/id/writing", "/writing"],
+		["/id/tags", "/tags"],
+		["/id/feed.xml", "/feed.xml"],
+		[
+			"/id/writing/menulis-pelan-di-sudut-internet-sendiri",
+			"/writing/menulis-pelan-di-sudut-internet-sendiri",
+		],
+	];
+	for (const [from, to] of cases) {
+		const res = await request.get(from, { maxRedirects: 0 });
+		expect(res.status(), `GET ${from}`).toBe(301);
+		expect(res.headers().location).toBe(to);
 	}
 });
 
@@ -69,7 +75,9 @@ test("healthz returns ok with no-store and noindex", async ({ request }) => {
 	expectBaseline(headers);
 });
 
-test("no page emits a CSP violation in either theme", async ({ page }) => {
+test("no page emits a CSP violation and MENU + / theme buttons work", async ({
+	page,
+}) => {
 	const violations: string[] = [];
 	page.on("console", (msg) => {
 		if (/Content Security Policy/i.test(msg.text())) {
@@ -81,24 +89,30 @@ test("no page emits a CSP violation in either theme", async ({ page }) => {
 			violations.push(`pageerror: ${err.message}`);
 		}
 	});
-	for (const theme of ["light", "dark"] as const) {
-		await page.goto("/");
-		await page.evaluate((t) => {
-			try {
-				localStorage.setItem("gurat-theme", t);
-			} catch {
-				/* private mode: theme stays default */
-			}
-		}, theme);
-		for (const path of [
-			"/",
-			"/writing/no-014-photo-first",
-			"/id/writing/no-014-foto-dulu",
-			"/tags",
-			"/nonexistent-page",
-		]) {
-			await page.goto(path);
-		}
+
+	await page.goto("/");
+	// Verify MENU + button actually opens the overlay (was broken by CSP drift before)
+	const menuBtn = page.locator("[data-menu-open]");
+	await menuBtn.click();
+	const overlay = page.locator("[data-menu-overlay]");
+	await expect(overlay).toBeVisible();
+	await page.locator("[data-menu-close]").click();
+	await expect(overlay).toBeHidden();
+
+	// Verify DARK theme toggle works
+	await page.locator("footer [data-theme-value='dark']").click();
+	await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+
+	for (const path of [
+		"/",
+		"/writing",
+		"/writing/menulis-pelan-di-sudut-internet-sendiri",
+		"/about",
+		"/tags",
+		"/search?q=software",
+		"/nonexistent-page",
+	]) {
+		await page.goto(path);
 	}
 	expect(violations).toEqual([]);
 });

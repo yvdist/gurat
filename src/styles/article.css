@@ -149,6 +149,10 @@
 	}
 }
 
+.article-body figure img {
+	cursor: zoom-in;
+}
+
 /* biome-ignore lint/style/noDescendingSpecificity: base caption type rule — layout rules above set only grid/margin, no property overlap */
 .article-body figcaption {
 	color: var(--muted);

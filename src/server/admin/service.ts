@@ -11,16 +11,21 @@ import {
 	createTag,
 	deletePost,
 	deleteTag,
+	duplicatePost,
 	getPostById,
+	getSiteProfile,
 	listAdminPosts,
 	NotFoundError,
 	PublishValidationError,
 	publishPost,
 	renameTag,
+	type SiteProfile,
 	SlugConflictError,
 	savePost,
+	siteProfilePatchSchema,
 	TagInUseError,
 	unpublishPost,
+	updateSiteProfile,
 } from "../db";
 import type { Media } from "../db/schema";
 import { media, postTags, tags } from "../db/schema";
@@ -69,7 +74,7 @@ const tagSlugSchema = z.string().regex(TAG_SLUG_RE).max(64);
 
 const newPostSchema = z
 	.object({
-		locale: localeSchema,
+		locale: localeSchema.default("en"),
 		slug: slugSchema,
 		title: z.string().min(1).max(300),
 		excerpt: z.string().max(500).default(""),
@@ -78,6 +83,8 @@ const newPostSchema = z
 		translationGroupId: z.string().nullable().optional(),
 		tagIds: z.array(z.string()).max(20).default([]),
 		coverMediaId: z.string().nullable().optional(),
+		publishedAt: z.number().nullable().optional(),
+		featured: z.boolean().optional(),
 	})
 	.strict();
 
@@ -93,20 +100,28 @@ const savePatchSchema = z
 		translationGroupId: z.string().nullable().optional(),
 		tagIds: z.array(z.string()).max(20).optional(),
 		coverMediaId: z.string().nullable().optional(),
+		publishedAt: z.number().nullable().optional(),
+		featured: z.boolean().optional(),
 	})
 	.strict();
 
 const newTagSchema = z
 	.object({
 		slug: tagSlugSchema,
-		labelEn: z.string().min(1).max(120),
-		labelId: z.string().min(1).max(120),
+		label: z.string().min(1).max(120).optional(),
+		labelEn: z.string().min(1).max(120).optional(),
+		labelId: z.string().min(1).max(120).optional(),
 	})
-	.strict();
+	.strict()
+	.refine((v) => Boolean(v.label ?? v.labelEn ?? v.labelId), {
+		message: "label is required",
+		path: ["label"],
+	});
 
 const renameTagSchema = z
 	.object({
 		slug: tagSlugSchema.optional(),
+		label: z.string().min(1).max(120).optional(),
 		labelEn: z.string().min(1).max(120).optional(),
 		labelId: z.string().min(1).max(120).optional(),
 	})
@@ -396,6 +411,8 @@ export async function createPostService(
 		tagIds: input.tagIds,
 		coverMediaId: input.coverMediaId ?? null,
 		mediaIds: prepared.mediaIds,
+		publishedAt: input.publishedAt,
+		featured: input.featured,
 	};
 	try {
 		const created = await createPost(db, repoInput);
@@ -592,6 +609,17 @@ export async function deletePostService(
 	}
 }
 
+export async function duplicatePostService(
+	db: Db,
+	id: string,
+): Promise<ServiceResult<AdminPost>> {
+	try {
+		return { ok: true, value: await duplicatePost(db, id) };
+	} catch (err) {
+		return { ok: false, err: mapRepoError(err) };
+	}
+}
+
 export async function createTagService(
 	db: Db,
 	body: unknown,
@@ -606,8 +634,15 @@ export async function createTagService(
 				detail: zodIssues(parsed.error),
 			},
 		};
+	const primaryLabel =
+		parsed.data.label ?? parsed.data.labelEn ?? parsed.data.labelId ?? "";
+	const input = {
+		slug: parsed.data.slug,
+		labelEn: parsed.data.labelEn ?? primaryLabel,
+		labelId: parsed.data.labelId ?? primaryLabel,
+	};
 	try {
-		return { ok: true, value: await createTag(db, parsed.data) };
+		return { ok: true, value: await createTag(db, input) };
 	} catch (err) {
 		return { ok: false, err: mapRepoError(err) };
 	}
@@ -628,11 +663,38 @@ export async function renameTagService(
 				detail: zodIssues(parsed.error),
 			},
 		};
+	const patch = {
+		slug: parsed.data.slug,
+		labelEn: parsed.data.labelEn ?? parsed.data.label,
+		labelId: parsed.data.labelId ?? parsed.data.label ?? parsed.data.labelEn,
+	};
 	try {
-		return { ok: true, value: await renameTag(db, id, parsed.data) };
+		return { ok: true, value: await renameTag(db, id, patch) };
 	} catch (err) {
 		return { ok: false, err: mapRepoError(err) };
 	}
+}
+
+export async function getSiteProfileService(db: Db): Promise<SiteProfile> {
+	return getSiteProfile(db);
+}
+
+export async function updateSiteProfileService(
+	db: Db,
+	body: unknown,
+): Promise<ServiceResult<SiteProfile>> {
+	const parsed = siteProfilePatchSchema.safeParse(body);
+	if (!parsed.success) {
+		return {
+			ok: false,
+			err: {
+				code: "bad-request",
+				status: 400,
+				detail: zodIssues(parsed.error),
+			},
+		};
+	}
+	return { ok: true, value: await updateSiteProfile(db, parsed.data) };
 }
 
 export async function deleteTagService(

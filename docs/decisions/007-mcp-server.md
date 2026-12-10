@@ -31,8 +31,10 @@ read tools are deferred, not dropped. Tech stack stays 100% TypeScript.
 
 Separate `gurat-mcp` Worker exposing a Streamable HTTP MCP endpoint with
 bearer-token auth (`MCP_BEARER_TOKEN` via dashboard secret, never in config),
-backed by the same D1 database. Five tools only: `list-posts`, `get-post`,
-`create-draft`, `update-draft`, `list-tags`. `update-draft` refuses published
+backed by the same D1 database. Six tools only: `list-posts`, `get-post`,
+`create-draft`, `update-draft`, `list-tags`, `add-image` (server-side fetch
+from picsum.photos / images.unsplash.com + 960/1600 WebP variants into R2 +
+D1; returns a `mediaId` for figures/covers). `update-draft` refuses published
 posts. A `gurat://schema/content-blocks` resource teaches the model the Tiptap
 allowlist. Main Astro Worker untouched except a shared-env type addition.
 

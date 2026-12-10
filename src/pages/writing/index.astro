@@ -3,7 +3,7 @@ import ArchiveRow from "../../components/ArchiveRow.astro";
 import type { Locale } from "../../config/site";
 import { t } from "../../i18n";
 import Base from "../../layouts/Base.astro";
-import { groupByYear, listingCoverId, rootHreflangs } from "../../lib/archive";
+import { groupByYear, listingCoverId } from "../../lib/archive";
 import { getEnv } from "../../lib/env";
 import {
 	createDb,
@@ -16,29 +16,18 @@ import type { Media } from "../../server/db/schema";
 
 const locale: Locale = "en";
 const db = createDb(getEnv().DB);
-// ?all=1 renders both locales on the EN route (canonical stays the route);
-// plain locale pills link EN→/writing, ID→/id/writing.
-const showAll = Astro.url.searchParams.get("all") === "1";
 const cursor = Astro.url.searchParams.get("cursor") ?? undefined;
-const [enPage, idPage] = showAll
-	? await Promise.all([
-			listPublishedPosts(db, { locale: "en", limit: 20, cursor }),
-			listPublishedPosts(db, { locale: "id", limit: 20, cursor }),
-		])
-	: [await listPublishedPosts(db, { locale, limit: 20, cursor }), null];
-const posts = [...enPage.items, ...(idPage?.items ?? [])].sort(
-	(a, b) => (b.publishedAt ?? 0) - (a.publishedAt ?? 0),
-);
-const nextCursor = showAll ? null : enPage.nextCursor;
+const { items: posts, nextCursor } = await listPublishedPosts(db, {
+	limit: 50,
+	cursor,
+});
 const groups = groupByYear(posts);
 const nos = await getPostNos(
 	db,
-	locale,
+	undefined,
 	posts.map((p) => p.id),
 );
 const pad = (n: number): string => String(n).padStart(3, "0");
-// Listing covers resolve from body figures (seed sets no cover_media_id);
-// coverless posts render a title-only row — never a placeholder box.
 const covers = new Map<string, Media | null>();
 for (const p of posts) {
 	const id = listingCoverId(p);
@@ -60,7 +49,7 @@ const countLabel = t(locale, "archive.count").replace(
 	String(posts.length),
 );
 const minutesUnit = t(locale, "archive.minutesUnit");
-const allTags = await listTags(db, locale);
+const allTags = (await listTags(db)).filter((tag) => tag.postCount > 0);
 const tagSlugs = ["all", ...allTags.map((tag) => tag.slug)];
 const baseUrl = getEnv().MEDIA_BASE_URL;
 const canonical = "/writing";
@@ -70,21 +59,36 @@ const canonical = "/writing";
 	title={`${t(locale, "writing.title")} — Gurat`}
 	description={t(locale, "site.intro")}
 	canonical={canonical}
-	hreflangs={rootHreflangs(canonical)}
 	locale={locale}
 	path={canonical}
 >
 	<div class="page">
-		<h1>{t(locale, "writing.title")}</h1>
+		<div class="writing-head">
+			<div>
+				<h1>{t(locale, "writing.title")}</h1>
+				{posts.length > 0 && (
+					<p class="mono archive-count">
+						{countLabel}
+						{range !== "" && ` · ${range}`}
+					</p>
+				)}
+			</div>
+			<form class="writing-search" method="get" action="/search" role="search">
+				<input
+					type="search"
+					name="q"
+					placeholder="Search writing…"
+					aria-label={t(locale, "search.label")}
+					maxlength={100}
+				/>
+				<button type="submit" class="mono">{t(locale, "search.button")}</button>
+			</form>
+		</div>
 		{
 			posts.length === 0 ? (
 				<p>{t(locale, "feed.empty")}</p>
 			) : (
 				<>
-					<p class="mono archive-count">
-						{countLabel}
-						{range !== "" && ` · ${range}`}
-					</p>
 					<div class="filter-bar" role="group" aria-label={t(locale, "archive.count")}>
 						{tagSlugs.map((slug) => (
 							<button
@@ -98,24 +102,6 @@ const canonical = "/writing";
 									: (allTags.find((tag) => tag.slug === slug)?.labelEn ?? slug)}
 							</button>
 						))}
-						<span class="filter-sep" aria-hidden="true">/</span>
-						<a
-							class="filter-link"
-							href="/writing"
-							aria-current={showAll ? undefined : "page"}
-						>
-							EN
-						</a>
-						<a class="filter-link" href="/id/writing">
-							ID
-						</a>
-						<a
-							class="filter-link"
-							href="/writing?all=1"
-							aria-current={showAll ? "page" : undefined}
-						>
-							ALL
-						</a>
 					</div>
 					{groups.map((g) => (
 						<section class="year-group" aria-label={g.year} data-year={g.year}>
@@ -138,13 +124,7 @@ const canonical = "/writing";
 										title={p.title}
 										publishedAt={p.publishedAt}
 										minutesLabel={`${p.readingMinutes} ${minutesUnit}`}
-										tagLabel={
-											primary === undefined
-												? ""
-												: locale === "en"
-													? primary.labelEn
-													: primary.labelId
-										}
+										tagLabel={primary === undefined ? "" : primary.labelEn}
 										tagSlug={primary?.slug ?? ""}
 										cover={covers.get(p.id) ?? null}
 										baseUrl={baseUrl}
@@ -165,41 +145,4 @@ const canonical = "/writing";
 			)
 		}
 	</div>
-	<script>
-		(function () {
-			var bar = document.querySelector(".filter-bar");
-			if (bar === null) return;
-			var pills = bar.querySelectorAll("[data-filter-tag]");
-			var apply = function (tag: string): void {
-				pills.forEach(function (pill: Element): void {
-					pill.setAttribute(
-						"aria-pressed",
-						String(pill.getAttribute("data-filter-tag") === tag),
-					);
-				});
-				document.querySelectorAll(".archive-row[data-tag]").forEach(function (
-					row: Element,
-				): void {
-					var rowTag = row.getAttribute("data-tag") ?? "";
-					var show = tag === "all" || rowTag === tag;
-					if (show) row.removeAttribute("hidden");
-					else row.setAttribute("hidden", "");
-				});
-				document.querySelectorAll(".year-group").forEach(function (
-					group: Element,
-				): void {
-					var visible = group.querySelectorAll(
-						'.archive-row[data-tag]:not([hidden])',
-					);
-					if (visible.length === 0) group.setAttribute("hidden", "");
-					else group.removeAttribute("hidden");
-				});
-			};
-			pills.forEach(function (pill: Element): void {
-				pill.addEventListener("click", function (): void {
-					apply(pill.getAttribute("data-filter-tag") ?? "all");
-				});
-			});
-		})();
-	</script>
 </Base>

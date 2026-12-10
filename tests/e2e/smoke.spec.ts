@@ -7,6 +7,6 @@ test("home responds 200 with headline", async ({ page }) => {
 	await expect(page).toHaveTitle(/Gurat/);
 	await expect(page.locator("h1")).toHaveCount(1);
 	await expect(page.locator("h1")).toContainText(
-		"Photo first: notes on building this page",
+		"Menulis Pelan di Sudut Internet Sendiri",
 	);
 });

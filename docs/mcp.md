@@ -13,13 +13,18 @@ never publish. The owner reviews and publishes in `/admin`.
 
 ## Tools
 
-| Tool           | What                                                                                                               |
-| -------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `list-posts`   | Compact rows (id, locale, slug, title, status, updatedAt) — never `contentJson`                                    |
-| `get-post`     | Full post by id, including `contentJson` for revision                                                              |
-| `create-draft` | New draft; `contentJson` is a stringified Tiptap doc                                                               |
-| `update-draft` | Save a draft; needs `expectedUpdatedAt` from `get-post`/`create-draft`; refuses published posts (`forbidden(403)`) |
-| `list-tags`    | Tag id/slug/labels for a locale (tagIds must reference real ids)                                                   |
+| Tool           | What                                                                                                                 |
+| -------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `list-posts`   | Compact rows (id, locale, slug, title, status, updatedAt) — never `contentJson`                                      |
+| `get-post`     | Full post by id, including `contentJson` for revision                                                                |
+| `create-draft` | New draft; `contentJson` is a stringified Tiptap doc                                                                 |
+| `update-draft` | Save a draft; needs `expectedUpdatedAt` from `get-post`/`create-draft`; refuses published posts (`forbidden(403)`)   |
+| `list-tags`    | Tag id/slug/labels for a locale (tagIds must reference real ids)                                                     |
+| `add-image`    | Server-side fetch from allowlisted hosts (picsum.photos, images.unsplash.com); returns a `mediaId` for figure/covers |
+
+`add-image` derives 960+1600 WebP variants into R2 + D1. Images are
+attribution-sensitive: prefer Unsplash credit in caption/alt where the model
+can.
 
 Resource `gurat://schema/content-blocks` teaches the model the Tiptap
 allowlist. Error shape: `"<code>(<status>): <detail>"` (e.g.

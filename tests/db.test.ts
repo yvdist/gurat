@@ -2,7 +2,6 @@ import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
 	getPublishedPostBySlug,
-	getTranslations,
 	listPublishedPosts,
 	listTags,
 } from "../src/server/db";
@@ -117,25 +116,29 @@ describe("public repositories (real local D1)", () => {
 
 	it("excludes drafts and future-dated posts from all public queries", async () => {
 		const db = createDb(env.DB);
-		const { items } = await listPublishedPosts(db, { locale: "en" }, NOW);
-		expect(items.map((p) => p.slug).sort()).toEqual(["first", "second"]);
+		const { items } = await listPublishedPosts(db, {}, NOW);
+		expect(items.map((p) => p.slug).sort()).toEqual([
+			"first",
+			"pertama",
+			"second",
+		]);
 
 		expect(await getPublishedPostBySlug(db, "en", "draft", NOW)).toBeNull();
 		expect(await getPublishedPostBySlug(db, "en", "future", NOW)).toBeNull();
 
-		const tagsEn = await listTags(db, "en", NOW);
-		const notes = tagsEn.find((t) => t.slug === "notes");
+		const tagsAll = await listTags(db, undefined, NOW);
+		const notes = tagsAll.find((t) => t.slug === "notes");
 		// t-notes links p-en-2 (visible) + draft + future (invisible) => count 1
 		expect(notes?.postCount).toBe(1);
 	});
 
 	it("paginates stably across inserts with opaque cursors", async () => {
 		const db = createDb(env.DB);
-		const first = await listPublishedPosts(db, { locale: "en", limit: 1 }, NOW);
-		expect(first.items).toHaveLength(1);
+		const first = await listPublishedPosts(db, { limit: 2 }, NOW);
+		expect(first.items).toHaveLength(2);
 		expect(first.nextCursor).not.toBeNull();
 
-		// Insert a newer post mid-pagination; cursor still resumes after "first".
+		// Insert a newer post mid-pagination; cursor still resumes cleanly.
 		await db.insert(posts).values({
 			id: "p-en-new",
 			locale: "en",
@@ -150,10 +153,10 @@ describe("public repositories (real local D1)", () => {
 		});
 		const second = await listPublishedPosts(
 			db,
-			{ locale: "en", limit: 1, cursor: first.nextCursor ?? undefined },
+			{ limit: 2, cursor: first.nextCursor ?? undefined },
 			NOW,
 		);
-		expect(second.items.map((p) => p.slug)).toEqual(["first"]);
+		expect(second.items.map((p) => p.slug)).toEqual(["pertama"]);
 		expect(second.nextCursor).toBeNull();
 	});
 
@@ -209,15 +212,11 @@ describe("public repositories (real local D1)", () => {
 		).rejects.toThrow();
 	});
 
-	it("returns tags and translation alternates on single-post fetch", async () => {
+	it("returns tags on unified single-post fetch", async () => {
 		const db = createDb(env.DB);
-		const post = await getPublishedPostBySlug(db, "en", "first", NOW);
+		const post = await getPublishedPostBySlug(db, undefined, "first", NOW);
 		expect(post?.tags.map((t) => t.slug)).toEqual(["essays"]);
-		expect(post?.alternates).toEqual([{ locale: "id", slug: "pertama" }]);
-
-		const translations = await getTranslations(db, "g-1", "p-en-1", NOW);
-		expect(translations).toEqual([{ locale: "id", slug: "pertama" }]);
-		expect(await getTranslations(db, null, undefined, NOW)).toEqual([]);
+		expect(post?.alternates).toEqual([]);
 	});
 });
 
@@ -337,12 +336,8 @@ describe("post search (real local D1 FTS5)", () => {
 			publishedAt: NOW - DAY,
 		});
 		if (!published.ok) throw new Error("publish failed");
-		const hits = await searchPosts(db, { locale: "en", match, now: NOW });
+		const hits = await searchPosts(db, { match, now: NOW });
 		expect(hits.map((h) => h.slug)).toEqual(["searchable"]);
-		// Other locale never matches.
-		expect(await searchPosts(db, { locale: "id", match, now: NOW })).toEqual(
-			[],
-		);
 		const unpublished = await unpublishPostService(db, created.value.id);
 		if (!unpublished.ok) throw new Error("unpublish failed");
 		expect(await searchPosts(db, { locale: "en", match, now: NOW })).toEqual(

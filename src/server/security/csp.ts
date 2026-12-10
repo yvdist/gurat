@@ -1,25 +1,11 @@
 // Content-Security-Policy builders (spec 07 §7.1). Pure functions — no env
 // access here; the caller resolves the media origin and passes it in.
-// Any edit to the inline scripts in `src/layouts/Base.astro` changes the
-// rendered bytes and therefore the hashes below: the e2e CSP-violation
-// listener (`tests/e2e/hardening.spec.ts`) fails closed on drift.
-
-// Rendered `<script type="module">` bytes, hashed with `sha256` over the
-// exact served content (verified stable across rebuilds):
-// [0] theme no-flash (head), [1] theme/menu/copy interactions (body),
-// [2] archive filter pills (writing index pages only — harmless to allow
-// globally; hash-only scripts, never 'unsafe-inline').
-const PUBLIC_SCRIPT_HASHES = [
-	"sha256-dSwg7v9xTCFke3R+41nP4qD5rE6ZATNcPk7sz5ezGzo=",
-	"sha256-kYp0tNaRAr0Yzje5Vr4q+iHQYhOGNra4PMDuOTy2q8=",
-	"sha256-jXKUlkI8wuQbKndzQZBsccnIUWOmK/kmNuERq53aXEc=",
-] as const;
+// Inline `<script>` hashes are computed dynamically per HTML response in
+// `src/middleware.ts`, eliminating hash drift on edits or Astro upgrades.
 
 // Astro 7.4.4 dev-only inline scripts (dev-toolbar settings, `astro:only`
 // hydration helper, island loader). Pinned hashes, DEV ONLY — production
-// stays hash-free. Re-verify via the dev console after any Astro upgrade or
-// project move (the toolbar payload embeds the project path). Never
-// `'unsafe-inline'`.
+// stays hash-free except for per-response hashed inline scripts.
 const ADMIN_DEV_SCRIPT_HASHES = [
 	"sha256-+8GaM4dmbWZ33N3gOIea1mixiJP7H2KgqAfQgo=",
 	"sha256-Y8t0ntteBwH+PqGKUyjWW3CAk+BNJKSoQc0xZ68FjhM=",
@@ -55,14 +41,15 @@ function base(imgSrc: string, scriptSrc: string): string {
 	].join("; ");
 }
 
-// Public pages: two hashed inline scripts + same-origin bundles. The
-// JSON-LD block (`type="application/ld+json"`) is a non-executable data
-// block — `script-src` does not apply, so it needs no hash.
-export function publicCsp(mediaOrigin: string | null): string {
+// Public pages: same-origin `/site.js` + per-response hashes of the tiny
+// pre-paint inline theme script. JSON-LD (`type="application/ld+json"`) is
+// non-executable data, so `script-src` does not apply.
+export function publicCsp(
+	mediaOrigin: string | null,
+	extraHashes: string[] = [],
+): string {
 	const img = mediaOrigin === null ? "'self'" : `'self' ${mediaOrigin}`;
-	const scripts = ["'self'", ...PUBLIC_SCRIPT_HASHES.map((h) => `'${h}'`)].join(
-		" ",
-	);
+	const scripts = ["'self'", ...extraHashes.map((h) => `'${h}'`)].join(" ");
 	return base(img, scripts);
 }
 

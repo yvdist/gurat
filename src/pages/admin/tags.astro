@@ -28,12 +28,8 @@ try {
 }
 
 const db = createDb(env.DB);
-// Server-rendered forms (no client JS): POSTs land here, call the same
-// service the JSON API uses, and re-render with inline errors.
 let formError: string | null = null;
 if (Astro.request.method === "POST") {
-	// Same CSRF rule as the JSON API (spec 04 §4.1): the browser sends the
-	// Access cookie automatically, so form posts need an Origin check too.
 	const origin = Astro.request.headers.get("Origin") ?? "";
 	if (origin !== env.SITE_URL) {
 		formError = "csrf";
@@ -43,17 +39,17 @@ if (Astro.request.method === "POST") {
 		const id = String(data.get("id") ?? "");
 		try {
 			if (action === "create") {
+				const label = String(data.get("label") ?? "").trim();
 				const result = await createTagService(db, {
 					slug: String(data.get("slug") ?? ""),
-					labelEn: String(data.get("labelEn") ?? ""),
-					labelId: String(data.get("labelId") ?? ""),
+					label,
 				});
 				if (!result.ok) throw new Error(result.err.code);
 			} else if (action === "rename" && id !== "") {
+				const label = String(data.get("label") ?? "").trim();
 				const result = await renameTagService(db, id, {
 					slug: String(data.get("slug") ?? ""),
-					labelEn: String(data.get("labelEn") ?? ""),
-					labelId: String(data.get("labelId") ?? ""),
+					label,
 				});
 				if (!result.ok) throw new Error(result.err.code);
 			} else if (action === "delete" && id !== "") {
@@ -88,16 +84,12 @@ const logoutUrl = `${env.ACCESS_TEAM_DOMAIN || "https://login.invalid"}/cdn-cgi/
 			<input type="hidden" name="action" value="create" />
 			<div class="admin-create-grid">
 				<div class="admin-field">
+					<span>Name</span>
+					<input name="label" id="tag-create-label" required maxlength={120} placeholder="e.g. Notes" />
+				</div>
+				<div class="admin-field">
 					<span>Slug (lowercase-hyphen)</span>
-					<input name="slug" required maxlength={64} pattern="[a-z0-9]+(?:-[a-z0-9]+)*" />
-				</div>
-				<div class="admin-field">
-					<span>Label (EN)</span>
-					<input name="labelEn" required maxlength={120} />
-				</div>
-				<div class="admin-field">
-					<span>Label (ID)</span>
-					<input name="labelId" required maxlength={120} />
+					<input name="slug" id="tag-create-slug" required maxlength={64} pattern="[a-z0-9]+(?:-[a-z0-9]+)*" placeholder="notes" />
 				</div>
 			</div>
 			<button type="submit" class="admin-btn-primary">Create tag</button>
@@ -108,10 +100,9 @@ const logoutUrl = `${env.ACCESS_TEAM_DOMAIN || "https://login.invalid"}/cdn-cgi/
 		<h2>Existing</h2>
 		<ul class="admin-tag-list">
 			{tags.map((t) => (
-				<li data-tag-id={t.id} data-tag-slug={t.slug} data-tag-en={t.labelEn} data-tag-id-label={t.labelId} data-tag-count={t.useCount}>
+				<li data-tag-id={t.id} data-tag-slug={t.slug} data-tag-label={t.labelEn} data-tag-count={t.useCount}>
 					<span class="admin-tag-slug">{t.slug}</span>
 					<span>{t.labelEn}</span>
-					<span>{t.labelId}</span>
 					<span class="admin-tag-meta">{t.useCount} {t.useCount === 1 ? "post" : "posts"}</span>
 					<span class="admin-tag-actions">
 						<button type="button" data-tag-edit={t.id}>Edit</button>
@@ -126,16 +117,12 @@ const logoutUrl = `${env.ACCESS_TEAM_DOMAIN || "https://login.invalid"}/cdn-cgi/
 		<form method="dialog" id="tag-edit-form">
 			<h2>Rename tag</h2>
 			<label class="admin-field">
+				<span>Name</span>
+				<input name="label" id="tag-edit-label" required maxlength={120} />
+			</label>
+			<label class="admin-field">
 				<span>Slug (lowercase-hyphen)</span>
 				<input name="slug" id="tag-edit-slug" required maxlength={64} pattern="[a-z0-9]+(?:-[a-z0-9]+)*" />
-			</label>
-			<label class="admin-field">
-				<span>Label (EN)</span>
-				<input name="labelEn" id="tag-edit-en" required maxlength={120} />
-			</label>
-			<label class="admin-field">
-				<span>Label (ID)</span>
-				<input name="labelId" id="tag-edit-id" required maxlength={120} />
 			</label>
 			<p class="admin-error" id="tag-edit-error" role="alert" hidden></p>
 			<button type="submit" class="admin-btn-primary">Save</button>
@@ -157,6 +144,25 @@ const logoutUrl = `${env.ACCESS_TEAM_DOMAIN || "https://login.invalid"}/cdn-cgi/
 	<script>
 		import { adminErrorHint, toast } from "../../lib/admin/toast.ts";
 
+		const createLabel = document.getElementById("tag-create-label");
+		const createSlug = document.getElementById("tag-create-slug");
+		let slugTouched = false;
+		if (createLabel instanceof HTMLInputElement && createSlug instanceof HTMLInputElement) {
+			createSlug.addEventListener("input", () => {
+				slugTouched = createSlug.value !== "";
+			});
+			createLabel.addEventListener("input", () => {
+				if (slugTouched) return;
+				createSlug.value = createLabel.value
+					.toLowerCase()
+					.normalize("NFKD")
+					.replaceAll(/[\u0300-\u036f]/g, "")
+					.replaceAll(/[^a-z0-9]+/g, "-")
+					.replaceAll(/^-+|-+$/g, "")
+					.slice(0, 64);
+			});
+		}
+
 		async function readError(res: Response): Promise<{ code: string; detail?: string }> {
 			try {
 				const body: { error?: unknown; detail?: unknown } = await res.json();
@@ -172,8 +178,7 @@ const logoutUrl = `${env.ACCESS_TEAM_DOMAIN || "https://login.invalid"}/cdn-cgi/
 		const editDialog = document.getElementById("tag-edit-dialog");
 		const editForm = document.getElementById("tag-edit-form");
 		const editSlug = document.getElementById("tag-edit-slug");
-		const editEn = document.getElementById("tag-edit-en");
-		const editIdInput = document.getElementById("tag-edit-id");
+		const editLabel = document.getElementById("tag-edit-label");
 		const editError = document.getElementById("tag-edit-error");
 		let editId_ = "";
 		for (const btn of document.querySelectorAll("[data-tag-edit]")) {
@@ -182,39 +187,37 @@ const logoutUrl = `${env.ACCESS_TEAM_DOMAIN || "https://login.invalid"}/cdn-cgi/
 				if (!(editDialog instanceof HTMLDialogElement) || !li) return;
 				editId_ = li.getAttribute("data-tag-id") ?? "";
 				if (editSlug instanceof HTMLInputElement) editSlug.value = li.getAttribute("data-tag-slug") ?? "";
-				if (editEn instanceof HTMLInputElement) editEn.value = li.getAttribute("data-tag-en") ?? "";
-				if (editIdInput instanceof HTMLInputElement) editIdInput.value = li.getAttribute("data-tag-id-label") ?? "";
+				if (editLabel instanceof HTMLInputElement) editLabel.value = li.getAttribute("data-tag-label") ?? "";
 				if (editError instanceof HTMLElement) editError.hidden = true;
 				editDialog.showModal();
 			});
 		}
-	editForm?.addEventListener("submit", async (e) => {
-		if ((e as SubmitEvent).submitter?.getAttribute("value") === "cancel") return;
-		if (!(editDialog instanceof HTMLDialogElement)) return;
-		e.preventDefault();
-		const res = await fetch(`/admin/api/tags/${editId_}`, {
-			method: "PUT",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({
-				slug: editSlug instanceof HTMLInputElement ? editSlug.value : "",
-				labelEn: editEn instanceof HTMLInputElement ? editEn.value : "",
-				labelId: editIdInput instanceof HTMLInputElement ? editIdInput.value : "",
-			}),
-		});
-		if (!res.ok) {
-			const err = await readError(res);
-			const hint = adminErrorHint(err.code, err.detail);
-			if (editError instanceof HTMLElement) {
-				editError.textContent = hint;
-				editError.hidden = false;
-			} else {
-				toast(hint, "err");
+		editForm?.addEventListener("submit", async (e) => {
+			if ((e as SubmitEvent).submitter?.getAttribute("value") === "cancel") return;
+			if (!(editDialog instanceof HTMLDialogElement)) return;
+			e.preventDefault();
+			const res = await fetch(`/admin/api/tags/${editId_}`, {
+				method: "PUT",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({
+					slug: editSlug instanceof HTMLInputElement ? editSlug.value : "",
+					label: editLabel instanceof HTMLInputElement ? editLabel.value : "",
+				}),
+			});
+			if (!res.ok) {
+				const err = await readError(res);
+				const hint = adminErrorHint(err.code, err.detail);
+				if (editError instanceof HTMLElement) {
+					editError.textContent = hint;
+					editError.hidden = false;
+				} else {
+					toast(hint, "err");
+				}
+				return;
 			}
-			return;
-		}
-		toast("Tag saved");
-		window.location.reload();
-	});
+			toast("Tag saved");
+			window.location.reload();
+		});
 
 		const deleteDialog = document.getElementById("tag-delete-dialog");
 		const deleteForm = document.getElementById("tag-delete-form");
@@ -237,27 +240,27 @@ const logoutUrl = `${env.ACCESS_TEAM_DOMAIN || "https://login.invalid"}/cdn-cgi/
 				deleteDialog.showModal();
 			});
 		}
-	deleteForm?.addEventListener("submit", async (e) => {
-		if ((e as SubmitEvent).submitter?.getAttribute("value") === "cancel") return;
-		if (!(deleteDialog instanceof HTMLDialogElement)) return;
-		e.preventDefault();
-		const res = await fetch(`/admin/api/tags/${deleteId_}`, {
-			method: "DELETE",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ confirm: deleteCheck instanceof HTMLInputElement ? deleteCheck.checked : false }),
-		});
-		if (!res.ok) {
-			const err = await readError(res);
-			const hint = adminErrorHint(err.code, err.detail);
-			if (deleteError instanceof HTMLElement) {
-				deleteError.textContent = hint;
-				deleteError.hidden = false;
+		deleteForm?.addEventListener("submit", async (e) => {
+			if ((e as SubmitEvent).submitter?.getAttribute("value") === "cancel") return;
+			if (!(deleteDialog instanceof HTMLDialogElement)) return;
+			e.preventDefault();
+			const res = await fetch(`/admin/api/tags/${deleteId_}`, {
+				method: "DELETE",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ confirm: deleteCheck instanceof HTMLInputElement ? deleteCheck.checked : false }),
+			});
+			if (!res.ok) {
+				const err = await readError(res);
+				const hint = adminErrorHint(err.code, err.detail);
+				if (deleteError instanceof HTMLElement) {
+					deleteError.textContent = hint;
+					deleteError.hidden = false;
+				}
+				toast(hint, "err");
+				return;
 			}
-			toast(hint, "err");
-			return;
-		}
-		toast("Tag deleted");
-		window.location.reload();
-	});
+			toast("Tag deleted");
+			window.location.reload();
+		});
 	</script>
-	</Admin>
+</Admin>

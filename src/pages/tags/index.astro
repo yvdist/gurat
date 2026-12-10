@@ -1,8 +1,8 @@
 ---
 import type { Locale } from "../../config/site";
-import { localizePath, t } from "../../i18n";
+import { t } from "../../i18n";
 import Base from "../../layouts/Base.astro";
-import { listingCoverId, rootHreflangs } from "../../lib/archive";
+import { listingCoverId } from "../../lib/archive";
 import { smallestVariantUrl } from "../../lib/content/render";
 import { getEnv } from "../../lib/env";
 import {
@@ -14,24 +14,15 @@ import {
 
 const locale: Locale = "en";
 const db = createDb(getEnv().DB);
-const tags = await listTags(db, locale);
-// Clean-empty rule: rows with zero visible posts hidden.
+const tags = await listTags(db);
 const visible = tags.filter((tag) => tag.postCount > 0);
-const TAG_KANJI: Record<string, string> = {
-	software: "技術",
-	film: "映画",
-	music: "音楽",
-	notes: "覚書",
-};
 const baseUrl = getEnv().MEDIA_BASE_URL;
-// 3 latest covers per visible tag (title-only row when a slot is coverless).
 const strips = new Map<
 	string,
 	{ src: string; alt: string; width: number; height: number }[]
 >();
 for (const tag of visible) {
 	const { items } = await listPublishedPosts(db, {
-		locale,
 		tagSlug: tag.slug,
 		limit: 3,
 	});
@@ -58,7 +49,6 @@ const canonical = "/tags";
 	title={`${t(locale, "tags.title")} — Gurat`}
 	description={t(locale, "site.intro")}
 	canonical={canonical}
-	hreflangs={rootHreflangs(canonical)}
 	locale={locale}
 	path={canonical}
 >
@@ -70,18 +60,13 @@ const canonical = "/tags";
 				<p>{t(locale, "feed.empty")}</p>
 			) : (
 				<div class="topic-rows">
-					{visible.map((tag) => (
-						<a
-							class="topic-row"
-							href={localizePath(`/tags/${tag.slug}`, locale)}
-						>
+					{visible.map((tag, idx) => (
+						<a class="topic-row" href={`/tags/${tag.slug}`}>
 							<span class="mono topic-count">
-								{TAG_KANJI[tag.slug] ?? tag.slug} ·{" "}
+								{String(idx + 1).padStart(2, "0")} ·{" "}
 								{t(locale, "archive.count").replace("{n}", String(tag.postCount))}
 							</span>
-							<span class="topic-name">
-								{locale === "en" ? tag.labelEn : tag.labelId}
-							</span>
+							<span class="topic-name">{tag.labelEn}</span>
 							<span class="topic-strip" aria-hidden="true">
 								{(strips.get(tag.slug) ?? []).map((thumb) => (
 									<img

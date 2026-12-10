@@ -38,12 +38,17 @@ describe("publicCsp", () => {
 		expect(csp).toContain("base-uri 'none'");
 		expect(csp).toContain("form-action 'self'");
 		expect(csp).toContain("style-src 'self' 'unsafe-inline'");
-		// Hash-only scripts: never 'unsafe-inline', no data:, no remote hosts.
+		// Never 'unsafe-inline', no data:, no remote hosts.
 		expect(csp).not.toMatch(/script-src[^;]*'unsafe-inline'/);
 		expect(csp).not.toContain("data:");
 		expect(csp).not.toContain("https://");
-		// Exactly the three pinned script hashes (Base head + body, archive filter).
-		expect(csp.match(/sha256-/g)).toHaveLength(3);
+		expect(csp).toContain("script-src 'self'");
+	});
+
+	it("appends caller-supplied inline script hashes without unsafe-inline", () => {
+		const csp = publicCsp(null, ["sha256-abc123"]);
+		expect(csp).toContain("script-src 'self' 'sha256-abc123'");
+		expect(csp).not.toMatch(/script-src[^;]*'unsafe-inline'/);
 	});
 
 	it("appends the media origin to img-src only", () => {

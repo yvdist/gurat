@@ -45,26 +45,20 @@ export const onRequest: MiddlewareHandler = async (context, next) => {
 		mediaRaw = null;
 	}
 	const isAdmin = path === "/admin" || path.startsWith("/admin/");
-	let csp: string;
-	if (isAdmin) {
-		// Hash the exact inline scripts Astro emits for `client:only`
-		// islands (hashes change every build — pinning can't cover them).
-		// HTML only; API JSON responses hash to nothing (today's header).
-		let extra: string[] = [];
-		try {
-			const contentType = response.headers.get("content-type") ?? "";
-			if (contentType.includes("text/html")) {
-				const html = await response.clone().text();
-				const bodies = extractInlineScripts(html);
-				extra = await Promise.all(bodies.map((b) => hashScriptBody(b)));
-			}
-		} catch {
-			extra = [];
+	let extra: string[] = [];
+	try {
+		const contentType = response.headers.get("content-type") ?? "";
+		if (contentType.includes("text/html")) {
+			const html = await response.clone().text();
+			const bodies = extractInlineScripts(html);
+			extra = await Promise.all(bodies.map((b) => hashScriptBody(b)));
 		}
-		csp = adminCsp(import.meta.env.DEV, extra);
-	} else {
-		csp = publicCsp(mediaOriginFrom(mediaRaw));
+	} catch {
+		extra = [];
 	}
+	const csp = isAdmin
+		? adminCsp(import.meta.env.DEV, extra)
+		: publicCsp(mediaOriginFrom(mediaRaw), extra);
 	response.headers.set("Content-Security-Policy", csp);
 	response.headers.set("X-Request-Id", rid);
 	return response;

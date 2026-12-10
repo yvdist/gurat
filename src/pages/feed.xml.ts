@@ -17,7 +17,7 @@ export const GET: APIRoute = async ({ request }) => {
 	const db = createDb(env.DB);
 	const { items } = await listPublishedPosts(
 		db,
-		{ locale: "en", limit: FEED_LIMIT },
+		{ limit: FEED_LIMIT },
 		Date.now(),
 	);
 	const feedPosts = items.map(toFeedPost);

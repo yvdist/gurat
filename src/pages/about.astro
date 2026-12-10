@@ -3,40 +3,40 @@ import type { Locale } from "../config/site";
 import { SITE } from "../config/site";
 import { t } from "../i18n";
 import Base from "../layouts/Base.astro";
-import { listingCoverId, rootHreflangs } from "../lib/archive";
 import { smallestVariantUrl } from "../lib/content/render";
 import { getEnv } from "../lib/env";
-import { createDb, getMediaById, listPublishedPosts } from "../server/db";
+import { createDb, getMediaById, getSiteProfile } from "../server/db";
 
 const locale: Locale = "en";
 const db = createDb(getEnv().DB);
-// Portrait: no seeded fixture alt mentions window/light, so per brief the
-// fallback applies — the featured (latest) post's listing cover.
-const { items } = await listPublishedPosts(db, { locale, limit: 1 });
-const featured = items[0] ?? null;
-const portraitId = featured === null ? null : listingCoverId(featured);
+const profile = await getSiteProfile(db);
 const portrait =
-	portraitId === null ? null : await getMediaById(db, portraitId);
+	profile.portraitMediaId !== null
+		? await getMediaById(db, profile.portraitMediaId)
+		: null;
 const baseUrl = getEnv().MEDIA_BASE_URL;
 const canonical = "/about";
+const bioParagraphs = profile.bio
+	.split(/\n\s*\n/)
+	.map((p) => p.trim())
+	.filter((p) => p.length > 0);
 ---
 
 <Base
 	title={`${t(locale, "about.title")} — ${SITE.name}`}
-	description={t(locale, "site.intro")}
+	description={profile.shortBio}
 	canonical={canonical}
-	hreflangs={rootHreflangs(canonical)}
 	locale={locale}
 	path={canonical}
 >
 	<div class="page">
-		<div class="about-grid">
+		<div class:list={["about-grid", portrait === null && "about-grid--single"]}>
 			{
 				portrait !== null && (
 					<img
 						class="about-portrait"
 						src={smallestVariantUrl(portrait, baseUrl)}
-						alt={portrait.altDefault}
+						alt={portrait.altDefault || profile.authorName}
 						width={portrait.width}
 						height={portrait.height}
 						loading="lazy"
@@ -45,29 +45,48 @@ const canonical = "/about";
 				)
 			}
 			<div class="about-body">
-				<h1 class="mono about-eyebrow">{t(locale, "about.title")}</h1>
-				<p class="about-bio">{t(locale, "about.bio")}</p>
+				<p class="mono about-eyebrow">
+					{t(locale, "about.title")} · {profile.authorHandle}
+				</p>
+				<h1 class="about-name">{profile.authorName}</h1>
+				<div class="about-bio-stack">
+					{bioParagraphs.map((paragraph) => (
+						<p class="about-bio">{paragraph}</p>
+					))}
+				</div>
 				<dl class="about-rows">
-					<div>
-						<dt class="mono">{t(locale, "about.writingIn")}</dt>
-						<dd>{t(locale, "about.languages")}</dd>
-					</div>
-					<div>
-						<dt class="mono">{t(locale, "about.elsewhere")}</dt>
-						<dd>
-							{t(locale, "about.portfolio")} — {t(locale, "about.github")}
-						</dd>
-					</div>
-					<div>
-						<dt class="mono">{t(locale, "about.writeToMe")}</dt>
-						<dd>{t(locale, "about.contactEmail")}</dd>
-					</div>
+					{(profile.portfolioUrl !== "" || profile.githubUrl !== "") && (
+						<div>
+							<dt class="mono">{t(locale, "about.elsewhere")}</dt>
+							<dd>
+								{profile.portfolioUrl !== "" && (
+									<a href={profile.portfolioUrl} target="_blank" rel="noopener noreferrer">
+										yvdist.com ↗
+									</a>
+								)}
+								{profile.portfolioUrl !== "" && profile.githubUrl !== "" && " · "}
+								{profile.githubUrl !== "" && (
+									<a href={profile.githubUrl} target="_blank" rel="noopener noreferrer">
+										GitHub ↗
+									</a>
+								)}
+							</dd>
+						</div>
+					)}
+					{profile.contactEmail !== "" && (
+						<div>
+							<dt class="mono">{t(locale, "about.writeToMe")}</dt>
+							<dd>
+								<a href={`mailto:${profile.contactEmail}`}>{profile.contactEmail}</a>
+							</dd>
+						</div>
+					)}
 					<div>
 						<dt class="mono">{t(locale, "about.follow")}</dt>
-						<dd>rss</dd>
+						<dd><a href="/feed.xml">RSS Feed</a></dd>
 					</div>
 				</dl>
-				<p class="mono about-colophon">{t(locale, "about.colophon")}</p>
+				<p class="mono about-colophon">{profile.colophon}</p>
 			</div>
 		</div>
 	</div>

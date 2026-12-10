@@ -1,12 +1,19 @@
-import type { D1Database } from "@cloudflare/workers-types";
+import type {
+	D1Database,
+	ImagesBinding,
+	R2Bucket,
+} from "@cloudflare/workers-types";
 import {
 	createMcpHandler,
 	hostHeaderValidationResponse,
 	McpServer,
 } from "@modelcontextprotocol/server";
+import type { ImageDeps } from "./images";
 import { registerTools } from "./tools";
 
 export interface McpEnv {
+	MEDIA: R2Bucket;
+	IMAGES: ImagesBinding;
 	DB: D1Database;
 	SITE_URL?: string;
 	MCP_BEARER_TOKEN?: string;
@@ -90,11 +97,11 @@ function hostRejected(
 	return undefined;
 }
 
-export function createHandler(env: McpEnv) {
+export function createHandler(env: McpEnv, deps?: ImageDeps) {
 	const handler = createMcpHandler(
 		() => {
 			const server = new McpServer({ name: "gurat", version: SERVER_VERSION });
-			registerTools(server, env);
+			registerTools(server, env, deps);
 			return server;
 		},
 		{ responseMode: "json" },

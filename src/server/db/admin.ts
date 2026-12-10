@@ -1,8 +1,8 @@
-import { and, desc, eq, inArray } from "drizzle-orm";
+import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import type { Locale } from "../../config/site";
 import type { Db } from "./client";
 import type { Post, Tag } from "./schema";
-import { postMedia, posts, postTags, tags } from "./schema";
+import { media, postMedia, posts, postTags, tags } from "./schema";
 // Admin write path (spec 04 §4.4). All mutations run in a single Drizzle
 // transaction per call; timestamps are server-side `Date.now()`, never
 // client-supplied. Reads here are by-id any-status (admin-only); public code
@@ -51,7 +51,7 @@ export class NotFoundError extends Error {
 }
 
 export interface NewPostInput {
-	locale: Locale;
+	locale?: Locale;
 	slug: string;
 	title: string;
 	excerpt?: string;
@@ -66,6 +66,8 @@ export interface NewPostInput {
 	coverMediaId?: string | null;
 	/** Full post_media id set (figures ∪ cover); inserted in the same batch. */
 	mediaIds?: string[];
+	publishedAt?: number | null;
+	featured?: boolean;
 }
 
 export interface SavePostPatch {
@@ -84,6 +86,8 @@ export interface SavePostPatch {
 	/** Full post_media id set; when defined, replaces existing links in-batch. */
 	mediaIds?: string[];
 	seoDescription?: string | null;
+	publishedAt?: number | null;
+	featured?: boolean;
 }
 
 export interface AdminPost extends Post {
@@ -126,8 +130,8 @@ async function tagsForPost(db: Db, postId: string): Promise<Tag[]> {
 		.filter((t): t is Tag => t !== undefined);
 }
 
-function checkSlugAvailable(rows: Post[], id: string, locale: Locale): void {
-	if (rows.some((r) => r.locale === locale && r.id !== id)) {
+function checkSlugAvailable(rows: Post[], id: string): void {
+	if (rows.some((r) => r.id !== id)) {
 		throw new SlugConflictError();
 	}
 }
@@ -138,15 +142,16 @@ export async function createPost(
 ): Promise<AdminPost> {
 	const now = Date.now();
 	const id = crypto.randomUUID();
+	const featured = input.featured === true ? 1 : 0;
 	const row: Post = {
 		id,
-		locale: input.locale,
+		locale: input.locale ?? "en",
 		translationGroupId: input.translationGroupId ?? null,
 		slug: input.slug,
 		title: input.title,
 		excerpt: input.excerpt ?? "",
 		status: "draft",
-		publishedAt: null,
+		publishedAt: input.publishedAt ?? null,
 		contentJson: input.contentJson,
 		contentHtml: input.contentHtml ?? "",
 		tocJson: input.tocJson ?? "[]",
@@ -154,21 +159,24 @@ export async function createPost(
 		coverMediaId: input.coverMediaId ?? null,
 		seoDescription: input.seoDescription ?? null,
 		ogImageKey: null,
+		featured,
 		createdAt: now,
 		updatedAt: now,
 	};
-	// Pre-check for a friendly 409; the UNIQUE(locale, slug) index is the
-	// backstop (mapped below) under races.
+	// Pre-check for a friendly 409; global slug uniqueness across all posts.
 	const existing = await db
 		.select()
 		.from(posts)
 		.where(eq(posts.slug, input.slug));
-	checkSlugAvailable(existing, id, input.locale);
+	checkSlugAvailable(existing, id);
 	try {
 		// `db.batch` (D1-native) instead of BEGIN/COMMIT: the workerd test
 		// isolate rejects interactive transactions.
 		await db.batch([
 			db.insert(posts).values(row),
+			...(featured === 1
+				? [db.update(posts).set({ featured: 0 }).where(ne(posts.id, id))]
+				: []),
 			...(input.tagIds && input.tagIds.length > 0
 				? [
 						db
@@ -213,21 +221,24 @@ export async function savePost(
 	if (current.updatedAt !== expectedUpdatedAt) throw new ConcurrencyError();
 
 	if (patch.slug !== undefined && patch.slug !== current.slug) {
-		const locale = patch.locale ?? (current.locale as Locale);
 		const clash = await db
 			.select()
 			.from(posts)
 			.where(eq(posts.slug, patch.slug));
-		checkSlugAvailable(clash, id, locale);
+		checkSlugAvailable(clash, id);
 	}
 
 	const now = Date.now();
+	const nextFeatured =
+		patch.featured === undefined ? current.featured : patch.featured ? 1 : 0;
 	const next: Post = {
 		...current,
 		locale: patch.locale ?? current.locale,
 		slug: patch.slug ?? current.slug,
 		title: patch.title ?? current.title,
 		excerpt: patch.excerpt ?? current.excerpt,
+		publishedAt:
+			patch.publishedAt === undefined ? current.publishedAt : patch.publishedAt,
 		contentJson: patch.contentJson ?? current.contentJson,
 		contentHtml: patch.contentHtml ?? current.contentHtml,
 		tocJson: patch.tocJson ?? current.tocJson,
@@ -244,11 +255,15 @@ export async function savePost(
 			patch.translationGroupId === undefined
 				? current.translationGroupId
 				: patch.translationGroupId,
+		featured: nextFeatured,
 		updatedAt: now,
 	};
 	try {
 		await db.batch([
 			db.update(posts).set(next).where(eq(posts.id, id)),
+			...(patch.featured === true
+				? [db.update(posts).set({ featured: 0 }).where(ne(posts.id, id))]
+				: []),
 			...(patch.tagIds !== undefined
 				? [
 						db.delete(postTags).where(eq(postTags.postId, id)),
@@ -333,6 +348,39 @@ export async function deletePost(db: Db, id: string): Promise<void> {
 	]);
 }
 
+/** Clone an existing post into a fresh draft with a unique `-copy` slug. */
+export async function duplicatePost(db: Db, id: string): Promise<AdminPost> {
+	const src = await getPostById(db, id);
+	const allSlugs = new Set(
+		(await db.select({ slug: posts.slug }).from(posts)).map((r) => r.slug),
+	);
+	let candidate = `${src.slug}-copy`.slice(0, 150);
+	let suffix = 2;
+	while (allSlugs.has(candidate)) {
+		const tail = `-copy-${suffix++}`;
+		candidate = `${src.slug.slice(0, 150 - tail.length)}${tail}`;
+	}
+	const mediaLinks = await db
+		.select({ mediaId: postMedia.mediaId })
+		.from(postMedia)
+		.where(eq(postMedia.postId, id));
+	return createPost(db, {
+		locale: (src.locale === "id" ? "id" : "en") as Locale,
+		slug: candidate,
+		title: `${src.title} (copy)`.slice(0, 300),
+		excerpt: src.excerpt,
+		contentJson: src.contentJson,
+		contentHtml: src.contentHtml,
+		tocJson: src.tocJson,
+		readingMinutes: src.readingMinutes,
+		seoDescription: src.seoDescription,
+		coverMediaId: src.coverMediaId,
+		tagIds: src.tags.map((t) => t.id),
+		mediaIds: mediaLinks.map((m) => m.mediaId),
+		featured: false,
+	});
+}
+
 export interface AdminListOptions {
 	status?: "draft" | "published";
 	locale?: Locale;
@@ -389,22 +437,43 @@ export interface AdminMetrics {
 	drafts: number;
 	scheduled: number;
 	published: number;
+	totalWords: number;
+	mediaCount: number;
+	mediaBytes: number;
+	tagCount: number;
+	/** @deprecated Kept for back-compat; always 0 in unified language-free mode. */
 	missingTranslation: number;
 }
 
-/** Dashboard strip counts: status buckets + posts with no counterpart locale
- * (null group or singleton group). Drizzle bound params only. */
+function estimateWordsFromHtml(html: string): number {
+	const text = html
+		.replaceAll(/<[^>]+>/g, " ")
+		.replaceAll(/\s+/g, " ")
+		.trim();
+	if (text === "") return 0;
+	return text.split(" ").length;
+}
+
+/** Dashboard strip counts: status buckets + word & storage totals. */
 export async function countAdminMetrics(
 	db: Db,
 	now: number,
 ): Promise<AdminMetrics> {
-	const rows = await db.select().from(posts);
+	const [postRows, mediaAgg, tagRows] = await Promise.all([
+		db.select().from(posts),
+		db
+			.select({
+				count: sql<number>`count(*)`,
+				bytes: sql<number>`coalesce(sum(${media.bytes}), 0)`,
+			})
+			.from(media),
+		db.select({ count: sql<number>`count(*)` }).from(tags),
+	]);
 	let drafts = 0;
 	let scheduled = 0;
 	let published = 0;
-	const groupSizes = new Map<string, number>();
-	let nullGroups = 0;
-	for (const row of rows) {
+	let totalWords = 0;
+	for (const row of postRows) {
 		if (row.status === "draft") {
 			drafts++;
 		} else if ((row.publishedAt ?? 0) > now) {
@@ -412,23 +481,16 @@ export async function countAdminMetrics(
 		} else {
 			published++;
 		}
-		if (row.translationGroupId === null) {
-			nullGroups++;
-		} else {
-			groupSizes.set(
-				row.translationGroupId,
-				(groupSizes.get(row.translationGroupId) ?? 0) + 1,
-			);
-		}
-	}
-	let singletons = 0;
-	for (const size of groupSizes.values()) {
-		if (size === 1) singletons++;
+		totalWords += estimateWordsFromHtml(row.contentHtml);
 	}
 	return {
 		drafts,
 		scheduled,
 		published,
-		missingTranslation: nullGroups + singletons,
+		totalWords,
+		mediaCount: Number(mediaAgg[0]?.count ?? 0),
+		mediaBytes: Number(mediaAgg[0]?.bytes ?? 0),
+		tagCount: Number(tagRows[0]?.count ?? 0),
+		missingTranslation: 0,
 	};
 }

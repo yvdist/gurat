@@ -57,7 +57,7 @@ function decodeCursor(cursor: string): CursorPayload | null {
 }
 
 export interface ListPostsOptions {
-	locale: Locale;
+	locale?: Locale;
 	tagSlug?: string;
 	limit?: number;
 	cursor?: string;
@@ -92,11 +92,11 @@ async function tagsForPosts(
 
 export async function listPublishedPosts(
 	db: Db,
-	options: ListPostsOptions,
+	options: ListPostsOptions = {},
 	now: number = Date.now(),
 ): Promise<{ items: PublishedPost[]; nextCursor: string | null }> {
 	const limit = clampLimit(options.limit);
-	const conditions = [eq(posts.locale, options.locale), visibilityFilter(now)];
+	const conditions = [visibilityFilter(now)];
 
 	if (options.tagSlug !== undefined) {
 		const tagRows = await db
@@ -150,33 +150,48 @@ export async function listPublishedPosts(
 	return { items, nextCursor };
 }
 
-export async function getPublishedPostBySlug(
+/** Return the pinned featured post (`featured = 1`), or newest visible post. */
+export async function getFeaturedPost(
 	db: Db,
-	locale: Locale,
-	slug: string,
 	now: number = Date.now(),
-): Promise<PostWithTags | null> {
+): Promise<PublishedPost | null> {
 	const rows = await db
 		.select()
 		.from(posts)
-		.where(
-			and(
-				eq(posts.locale, locale),
-				eq(posts.slug, slug),
-				visibilityFilter(now),
-			),
-		)
+		.where(visibilityFilter(now))
+		.orderBy(desc(posts.featured), desc(posts.publishedAt), asc(posts.id))
 		.limit(1);
 	const post = rows[0];
 	if (!post) return null;
 	const tagMap = await tagsForPosts(db, [post.id]);
-	const alternates = await getTranslations(
-		db,
-		post.translationGroupId,
-		post.id,
-		now,
-	);
-	return { ...post, tags: tagMap.get(post.id) ?? [], alternates };
+	return { ...post, tags: tagMap.get(post.id) ?? [] };
+}
+
+export async function getPublishedPostBySlug(
+	db: Db,
+	localeOrSlug: Locale | string | undefined,
+	slugOrNow?: string | number,
+	nowArg?: number,
+): Promise<PostWithTags | null> {
+	// Supports both unified `(db, undefined, slug)` / `(db, slug)` and legacy `(db, locale, slug, now)`.
+	const isLegacyLocale = localeOrSlug === "en" || localeOrSlug === "id";
+	const slug =
+		typeof slugOrNow === "string"
+			? slugOrNow
+			: typeof localeOrSlug === "string" && !isLegacyLocale
+				? localeOrSlug
+				: "";
+	const now =
+		typeof slugOrNow === "number" ? slugOrNow : (nowArg ?? Date.now());
+	const rows = await db
+		.select()
+		.from(posts)
+		.where(and(eq(posts.slug, slug), visibilityFilter(now)))
+		.limit(1);
+	const post = rows[0];
+	if (!post) return null;
+	const tagMap = await tagsForPosts(db, [post.id]);
+	return { ...post, tags: tagMap.get(post.id) ?? [], alternates: [] };
 }
 
 // Published + visible translations sharing a group, excluding the source post.
@@ -211,19 +226,15 @@ export async function getTranslations(
 // Zero-padded 3 at the call site (String(n).padStart(3, "0")).
 export async function getPostNo(
 	db: Db,
-	locale: Locale,
-	// Kept for the plan's (publishedAt, id) cursor signature; ranking needs
-	// only the id (same convention as admin.ts `_publishedAt`).
+	_locale: Locale | undefined,
 	_publishedAt: number | null,
 	id: string,
 	now: number = Date.now(),
 ): Promise<number> {
-	// No. 001 is the newest visible post (rank-by-index over the feed
-	// ordering); older posts count upward.
 	const rows = await db
 		.select({ id: posts.id })
 		.from(posts)
-		.where(and(eq(posts.locale, locale), visibilityFilter(now)))
+		.where(visibilityFilter(now))
 		.orderBy(desc(posts.publishedAt), asc(posts.id));
 	const index = rows.findIndex((row) => row.id === id);
 	return index === -1 ? 1 : index + 1;
@@ -233,7 +244,7 @@ export async function getPostNo(
 // returning id → number for the given post ids.
 export async function getPostNos(
 	db: Db,
-	locale: Locale,
+	_locale: Locale | undefined,
 	ids: string[],
 	now: number = Date.now(),
 ): Promise<Map<string, number>> {
@@ -242,7 +253,7 @@ export async function getPostNos(
 	const visible = await db
 		.select({ id: posts.id, publishedAt: posts.publishedAt })
 		.from(posts)
-		.where(and(eq(posts.locale, locale), visibilityFilter(now)))
+		.where(visibilityFilter(now))
 		.orderBy(desc(posts.publishedAt), asc(posts.id));
 	visible.forEach((row, i) => {
 		if (ids.includes(row.id)) result.set(row.id, i + 1);
@@ -254,8 +265,7 @@ export async function getPostNos(
 // Returns { prev, next } nullable — prev is the older post, next the newer.
 export async function getAdjacentPosts(
 	db: Db,
-	locale: Locale,
-	// Same cursor-signature convention as getPostNo above.
+	_locale: Locale | undefined,
 	_publishedAt: number | null,
 	id: string,
 	now: number = Date.now(),
@@ -282,7 +292,7 @@ export async function getAdjacentPosts(
 			publishedAt: posts.publishedAt,
 		})
 		.from(posts)
-		.where(and(eq(posts.locale, locale), visibilityFilter(now)))
+		.where(visibilityFilter(now))
 		.orderBy(desc(posts.publishedAt), asc(posts.id));
 	const index = visible.findIndex((row) => row.id === id);
 	if (index === -1) return { prev: null, next: null };
@@ -322,7 +332,7 @@ export interface RelatedPost {
 export async function getRelatedPosts(
 	db: Db,
 	options: {
-		locale: Locale;
+		locale?: Locale;
 		postId: string;
 		tagIds: string[];
 		limit?: number;
@@ -347,13 +357,7 @@ export async function getRelatedPosts(
 			coverMediaId: posts.coverMediaId,
 		})
 		.from(posts)
-		.where(
-			and(
-				eq(posts.locale, options.locale),
-				visibilityFilter(now),
-				inArray(posts.id, ids),
-			),
-		)
+		.where(and(visibilityFilter(now), inArray(posts.id, ids)))
 		.orderBy(desc(posts.publishedAt), asc(posts.id))
 		.limit(limit);
 	return rows;

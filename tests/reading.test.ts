@@ -143,14 +143,17 @@ describe("reader routes (real local D1)", () => {
 		await fixture();
 	});
 
-	it("returns null for draft, future, and wrong-locale slugs in both locales", async () => {
+	it("returns null for draft, future, and unknown slugs, and resolves unified posts", async () => {
 		const db = createDb(env.DB);
 		expect(await getPublishedPostBySlug(db, "en", "draft", NOW)).toBeNull();
-		expect(await getPublishedPostBySlug(db, "en", "pair-id", NOW)).toBeNull();
 		expect(await getPublishedPostBySlug(db, "id", "future", NOW)).toBeNull();
-		expect(await getPublishedPostBySlug(db, "id", "pair-en", NOW)).toBeNull();
 		expect(await getPublishedPostBySlug(db, "en", "nope", NOW)).toBeNull();
-		expect(await getPublishedPostBySlug(db, "id", "nope", NOW)).toBeNull();
+		expect(
+			await getPublishedPostBySlug(db, undefined, "pair-id", NOW),
+		).not.toBeNull();
+		expect(
+			await getPublishedPostBySlug(db, undefined, "pair-en", NOW),
+		).not.toBeNull();
 	});
 
 	it("resolves the translation link or falls back to the other locale home", async () => {
@@ -175,39 +178,31 @@ describe("reader routes (real local D1)", () => {
 		).toEqual([]);
 	});
 
-	it("pages with ?cursor= across the full set without overlap", async () => {
+	it("pages with ?cursor= across the full unified set without overlap", async () => {
 		const db = createDb(env.DB);
-		const first = await listPublishedPosts(
-			db,
-			{ locale: "en", limit: 20 },
-			NOW,
-		);
+		const first = await listPublishedPosts(db, { limit: 20 }, NOW);
 		expect(first.items).toHaveLength(20);
 		expect(first.nextCursor).not.toBeNull();
 		const second = await listPublishedPosts(
 			db,
-			{ locale: "en", limit: 20, cursor: first.nextCursor ?? undefined },
+			{ limit: 20, cursor: first.nextCursor ?? undefined },
 			NOW,
 		);
 		const firstIds = new Set(first.items.map((p) => p.id));
 		for (const item of second.items) {
 			expect(firstIds.has(item.id)).toBe(false);
 		}
-		expect(first.items.length + second.items.length).toBe(26);
+		expect(first.items.length + second.items.length).toBe(27);
 	});
 
 	it("keeps tag counts visible-only and 404s unknown tag slugs", async () => {
 		const db = createDb(env.DB);
-		const enTags = await listTags(db, "en", NOW);
-		const notes = enTags.find((tag) => tag.slug === "notes");
+		const allTags = await listTags(db, undefined, NOW);
+		const notes = allTags.find((tag) => tag.slug === "notes");
 		expect(notes?.postCount).toBe(0);
-		const essays = enTags.find((tag) => tag.slug === "essays");
-		expect(essays?.postCount).toBe(1);
-		const tagged = await listPublishedPosts(
-			db,
-			{ locale: "en", tagSlug: "nope" },
-			NOW,
-		);
+		const essays = allTags.find((tag) => tag.slug === "essays");
+		expect(essays?.postCount).toBe(2);
+		const tagged = await listPublishedPosts(db, { tagSlug: "nope" }, NOW);
 		expect(tagged).toEqual({ items: [], nextCursor: null });
 	});
 

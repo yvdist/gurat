@@ -34,20 +34,10 @@ const db = createDb(env.DB);
 const now = Date.now();
 const metrics = await countAdminMetrics(db, now);
 const all = await listAdminPosts(db, {});
-const groupSizes = new Map<string, number>();
-for (const p of all) {
-	if (!p.translationGroupId) continue;
-	groupSizes.set(
-		p.translationGroupId,
-		(groupSizes.get(p.translationGroupId) ?? 0) + 1,
-	);
-}
 const recent = all.slice(0, 5);
 const noCover = all.filter((p) => p.coverMediaId === null).length;
 const latestDraft = all.find((p) => p.status === "draft") ?? null;
 
-// Covers for the 5 recent rows + the continue-writing card (real thumbs,
-// not shared drafts). Null when a post has no cover.
 const coverIds = new Set<string>();
 for (const p of recent) {
 	if (p.coverMediaId) coverIds.add(p.coverMediaId);
@@ -75,15 +65,15 @@ const month = today
 	.toUpperCase();
 const year = today.getUTCFullYear();
 
-function wordsOf(contentJson: string, locale: "en" | "id"): number {
+function wordsOf(contentJson: string): number {
 	try {
 		const doc = validateDoc(JSON.parse(contentJson));
 		const { plainText } = renderDoc(doc, {
 			media: new Map(),
 			baseUrl: "",
-			locale,
+			locale: "en",
 		});
-		const segmenter = new Intl.Segmenter(locale, { granularity: "word" });
+		const segmenter = new Intl.Segmenter("en", { granularity: "word" });
 		let count = 0;
 		for (const seg of segmenter.segment(plainText)) {
 			if (seg.isWordLike === true) count++;
@@ -102,11 +92,15 @@ function savedAgo(updatedAt: number): string {
 	const hours = Math.round(mins / 60);
 	return hours === 1 ? "saved 1 hour ago" : `saved ${hours} hours ago`;
 }
+
+function formatBytes(bytes: number): string {
+	if (bytes < 1024) return `${bytes} B`;
+	if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+	return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
 const logoutUrl = `${env.ACCESS_TEAM_DOMAIN || "https://login.invalid"}/cdn-cgi/access/logout`;
 
-// 12 UTC weekly buckets ending this week (SSR-only, no JS). Counts rows with
-// status === "published" (covers future publishedAt scheduled rows, same as
-// countAdminMetrics) by publishedAt ?? updatedAt. Empty DB hides the section.
 const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
 const weekStartUtc = (t: number): number => {
 	const d = new Date(t);
@@ -153,7 +147,7 @@ const activityLabel = (t: number): string =>
 		<li><span class="admin-metric-label">Drafts</span><span class="admin-metric-value">{metrics.drafts}</span></li>
 		<li><span class="admin-metric-label">Scheduled</span><span class="admin-metric-value">{metrics.scheduled}</span></li>
 		<li><span class="admin-metric-label">Published</span><span class="admin-metric-value">{metrics.published}</span></li>
-		<li><span class="admin-metric-label">Missing translation</span><span class="admin-metric-value">{metrics.missingTranslation}</span></li>
+		<li><span class="admin-metric-label">Total words</span><span class="admin-metric-value">{metrics.totalWords.toLocaleString()}</span></li>
 	</ul>
 
 	{activityTotal > 0 && (
@@ -182,7 +176,7 @@ const activityLabel = (t: number): string =>
 						<div>
 							<p class="admin-feature-title"><a href={`/admin/posts/${latestDraft.id}`}>{latestDraft.title || "(untitled)"}</a></p>
 							<span class="admin-row-meta">
-								Draft · {latestDraft.locale.toUpperCase()} · {wordsOf(latestDraft.contentJson, latestDraft.locale === "id" ? "id" : "en")} words · {savedAgo(latestDraft.updatedAt)}
+								Draft · {wordsOf(latestDraft.contentJson)} words · {savedAgo(latestDraft.updatedAt)}
 							</span>
 							<p><a href={`/admin/posts/${latestDraft.id}`}>Open editor →</a></p>
 						</div>
@@ -201,15 +195,14 @@ const activityLabel = (t: number): string =>
 							| "draft"
 							| "published"
 							| "scheduled";
-						const translated = p.translationGroupId !== null && (groupSizes.get(p.translationGroupId) ?? 0) > 1;
 						const cover = p.coverMediaId ? (coverMap.get(p.coverMediaId) ?? null) : null;
 						return (
 							<AdminPostRow
 								id={p.id}
+								slug={p.slug}
 								title={p.title}
-								locale={p.locale}
 								status={status}
-								translated={translated}
+								featured={p.featured === 1}
 								updatedAt={p.updatedAt}
 								cover={cover}
 								mediaBaseUrl={env.MEDIA_BASE_URL}
@@ -221,28 +214,28 @@ const activityLabel = (t: number): string =>
 		</div>
 
 		<div class="admin-rails">
-			{(metrics.missingTranslation > 0 || noCover > 0) && (
+			{noCover > 0 && (
 				<section class="admin-card" aria-label="Needs attention">
 					<h2>Needs attention</h2>
 					<ul>
-						{metrics.missingTranslation > 0 && (
-							<li><a href="/admin/posts?missing=1">{metrics.missingTranslation} posts have no counterpart translation</a></li>
-						)}
-						{noCover > 0 && (
-							<li><a href="/admin/posts?nocover=1">{noCover} posts have no cover image</a></li>
-						)}
+						<li><a href="/admin/posts?nocover=1">{noCover} {noCover === 1 ? "post has" : "posts have"} no cover image</a></li>
 					</ul>
 				</section>
 			)}
 
-			<section class="admin-card" aria-label="Free-tier usage">
-				<h2>Free-tier usage</h2>
+			<section class="admin-card" aria-label="Library & storage">
+				<h2>Library & storage</h2>
 				<ul class="admin-meters">
-					<li><span class="admin-meter-row"><span>D1 storage</span><span>12 MB / 5 GB</span></span><span class="admin-meter" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0.2" aria-label="D1 storage"><span style="width:0.2%"></span></span></li>
-					<li><span class="admin-meter-row"><span>R2 images</span><span>84 MB / 10 GB</span></span><span class="admin-meter" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0.8" aria-label="R2 images"><span style="width:0.8%"></span></span></li>
-					<li><span class="admin-meter-row"><span>Worker requests today</span><span>1.2K / 100K</span></span><span class="admin-meter" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="1.2" aria-label="Worker requests today"><span style="width:1.2%"></span></span></li>
+					<li>
+						<span class="admin-meter-row"><span>Media files</span><span>{metrics.mediaCount}</span></span>
+					</li>
+					<li>
+						<span class="admin-meter-row"><span>Media payload (D1 tracked)</span><span>{formatBytes(metrics.mediaBytes)}</span></span>
+					</li>
+					<li>
+						<span class="admin-meter-row"><span>Tags</span><span>{metrics.tagCount}</span></span>
+					</li>
 				</ul>
-				<p class="admin-status">Sample values; real numbers come from Cloudflare.</p>
 			</section>
 
 			{uploads.length > 0 && (

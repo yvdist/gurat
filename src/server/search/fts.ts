@@ -1,10 +1,10 @@
-import { eq, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import type { Locale } from "../../config/site";
 import { renderDoc } from "../../lib/content/render";
 import { validateDoc } from "../../lib/content/schema";
 import type { Db } from "../db/client";
 import { visibilityFilter } from "../db/posts";
-import { media, posts } from "../db/schema";
+import { media } from "../db/schema";
 
 // Search index (spec 06 §6.6): FTS5 virtual table, raw SQL (drizzle-kit
 // cannot model virtual tables, so no schema.ts entry — same bound-parameter
@@ -145,7 +145,7 @@ export interface SearchHit {
  */
 export async function searchPosts(
 	db: Db,
-	input: { locale: Locale; match: string; now: number; limit?: number },
+	input: { locale?: Locale; match: string; now: number; limit?: number },
 ): Promise<SearchHit[]> {
 	const limit = Math.min(
 		Math.max(input.limit ?? SEARCH_LIMIT, 1),
@@ -161,7 +161,6 @@ export async function searchPosts(
 		SELECT posts.id AS id, posts.slug AS slug, posts.title AS title, posts.excerpt AS excerpt, posts.published_at AS published_at
 		FROM posts_fts JOIN posts ON posts.id = posts_fts.post_id
 		WHERE posts_fts MATCH ${input.match}
-		AND ${eq(posts.locale, input.locale)}
 		AND ${visibilityFilter(input.now)}
 		ORDER BY posts.published_at DESC, posts.id ASC
 		LIMIT ${limit}`);

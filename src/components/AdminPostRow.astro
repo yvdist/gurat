@@ -4,10 +4,12 @@ import type { Media } from "../server/db/schema";
 
 interface Props {
 	id: string;
+	slug?: string;
 	title: string;
-	locale: string;
+	locale?: string;
 	status: "draft" | "published" | "scheduled";
-	translated: boolean;
+	translated?: boolean;
+	featured?: boolean;
 	updatedAt: number;
 	cover: Pick<
 		Media,
@@ -27,10 +29,10 @@ interface Props {
 
 const {
 	id,
+	slug = "",
 	title,
-	locale,
 	status,
-	translated,
+	featured = false,
 	updatedAt,
 	cover,
 	mediaBaseUrl,
@@ -64,9 +66,28 @@ const month = date
 		<span class="admin-row-thumb admin-row-thumb--empty" aria-hidden="true"></span>
 	)}
 	<div class="admin-row-main">
-		<p class="admin-row-title"><a href={`/admin/posts/${id}`}>{title || "(untitled)"}</a></p>
+		<p class="admin-row-title">
+			<a href={`/admin/posts/${id}`}>{title || "(untitled)"}</a>
+			{featured && <span class="admin-featured-badge">★ FEATURED</span>}
+		</p>
 		<span class="admin-row-meta">
-			{locale.toUpperCase()} {translated ? "⇄" : "✕"} {statusGlyph} {statusLabel} · {day} {month}
+			{statusGlyph} {statusLabel} · {day} {month}
 		</span>
+	</div>
+	<div class="admin-row-actions">
+		<a class="admin-row-act" href={`/admin/posts/${id}`}>Edit</a>
+		{status === "published" && slug !== "" && (
+			<>
+				<a class="admin-row-act" href={`/writing/${slug}`} target="_blank" rel="noopener noreferrer">
+					View ↗
+				</a>
+				<button type="button" class="admin-row-act" data-copy-post-url={`/writing/${slug}`}>
+					Copy URL
+				</button>
+			</>
+		)}
+		<button type="button" class="admin-row-act" data-duplicate-post={id}>
+			Duplicate
+		</button>
 	</div>
 </li>
