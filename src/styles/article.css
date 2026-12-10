@@ -117,6 +117,20 @@
 	margin-inline: calc(50% - 50vw);
 }
 
+.article-body .layout-full img {
+	width: 100%;
+	max-height: clamp(22rem, 62vh, 38rem);
+	object-fit: cover;
+}
+
+.article-body .layout-inline img,
+.article-body .layout-wide img {
+	max-height: 75vh;
+	width: auto;
+	max-width: 100%;
+	margin-inline: auto;
+}
+
 .article-body .layout-pair {
 	display: grid;
 	grid-template-columns: 1fr 1fr;

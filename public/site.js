@@ -189,7 +189,9 @@
 		const lbImg = lightbox.querySelector("img");
 		const lbCap = lightbox.querySelector("figcaption");
 		const lbClose = lightbox.querySelector("[data-lightbox-close]");
-		for (const img of document.querySelectorAll(".article-body figure img")) {
+		for (const img of document.querySelectorAll(
+			".post-cover img, .article-body figure img",
+		)) {
 			img.addEventListener("click", () => {
 				if (
 					!(img instanceof HTMLImageElement) ||

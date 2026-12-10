@@ -44,7 +44,7 @@ const year = new Date().getFullYear();
 <div class="menu-overlay" id="menu-overlay" data-menu-overlay hidden>
 	<div class="menu-inner">
 		<div class="menu-top">
-			<span class="menu-brand"><Wordmark dark /></span>
+			<span class="menu-brand"><Wordmark /></span>
 			<button
 				type="button"
 				class="menu-close"
@@ -87,7 +87,7 @@ const year = new Date().getFullYear();
 			<button type="submit" class="mono">{t(locale, "search.button")}</button>
 		</form>
 		<div class="menu-rows">
-			<ThemeControl locale={locale} dark />
+			<ThemeControl locale={locale} />
 		</div>
 		{
 			latest !== null && (
