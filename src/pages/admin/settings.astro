@@ -1,9 +1,12 @@
 ---
 import { SITE } from "../../config/site";
 import Admin from "../../layouts/Admin.astro";
+import { smallestVariantUrl } from "../../lib/content/render";
 import { getEnv } from "../../lib/env";
 import type { AccessIdentity } from "../../server/auth/access";
 import { requireAdminPage } from "../../server/auth/access";
+import { createDb, getSiteProfile } from "../../server/db";
+import { listMediaService } from "../../server/media/service";
 
 export const prerender = false;
 
@@ -21,6 +24,11 @@ try {
 	throw res;
 }
 
+const db = createDb(env.DB);
+const [profile, mediaItems] = await Promise.all([
+	getSiteProfile(db),
+	listMediaService(db),
+]);
 const logoutUrl = `${env.ACCESS_TEAM_DOMAIN || "https://login.invalid"}/cdn-cgi/access/logout`;
 ---
 
@@ -28,6 +36,73 @@ const logoutUrl = `${env.ACCESS_TEAM_DOMAIN || "https://login.invalid"}/cdn-cgi/
 	<h1>Settings</h1>
 
 	<div class="admin-stack">
+		<section class="admin-card" aria-label="About and Author Profile">
+			<h2>About & Author Profile</h2>
+			<p class="admin-status">Powers the <a href="/about" target="_blank" rel="noopener noreferrer">/about</a> page, landing page intro, and article bylines.</p>
+			<form id="profile-form" class="admin-profile-form">
+				<div class="admin-create-grid">
+					<label class="admin-field">
+						<span>Author name</span>
+						<input id="pf-name" name="authorName" value={profile.authorName} required maxlength={120} />
+					</label>
+					<label class="admin-field">
+						<span>Handle</span>
+						<input id="pf-handle" name="authorHandle" value={profile.authorHandle} required maxlength={60} />
+					</label>
+				</div>
+				<label class="admin-field">
+					<span>Short bio (Landing page preview)</span>
+					<textarea id="pf-short-bio" name="shortBio" rows={2} maxlength={500}>{profile.shortBio}</textarea>
+				</label>
+				<label class="admin-field">
+					<span>Full bio (/about page — separate paragraphs with a blank line)</span>
+					<textarea id="pf-bio" name="bio" rows={5} maxlength={3000}>{profile.bio}</textarea>
+				</label>
+				<div class="admin-create-grid">
+					<label class="admin-field">
+						<span>Portfolio URL</span>
+						<input id="pf-portfolio" name="portfolioUrl" type="url" value={profile.portfolioUrl} maxlength={300} placeholder="https://yvdist.com" />
+					</label>
+					<label class="admin-field">
+						<span>GitHub URL</span>
+						<input id="pf-github" name="githubUrl" type="url" value={profile.githubUrl} maxlength={300} placeholder="https://github.com/yvdist" />
+					</label>
+					<label class="admin-field">
+						<span>Contact email</span>
+						<input id="pf-email" name="contactEmail" type="email" value={profile.contactEmail} maxlength={200} />
+					</label>
+				</div>
+				<label class="admin-field">
+					<span>Colophon</span>
+					<input id="pf-colophon" name="colophon" value={profile.colophon} maxlength={400} />
+				</label>
+				<div class="admin-field">
+					<span>Portrait image (optional)</span>
+					<input type="hidden" id="pf-portrait" value={profile.portraitMediaId ?? ""} />
+					<div class="admin-portrait-grid">
+						<button type="button" class="admin-portrait-opt" data-portrait-pick="" aria-pressed={profile.portraitMediaId === null ? "true" : "false"}>
+							<span>None (text-only)</span>
+						</button>
+						{mediaItems.slice(0, 12).map((m) => (
+							<button
+								type="button"
+								class="admin-portrait-opt"
+								data-portrait-pick={m.id}
+								aria-pressed={profile.portraitMediaId === m.id ? "true" : "false"}
+								title={m.altDefault || m.id}
+							>
+								<img src={smallestVariantUrl(m, env.MEDIA_BASE_URL)} alt={m.altDefault || ""} loading="lazy" />
+							</button>
+						))}
+					</div>
+				</div>
+				<p class="admin-error" id="pf-error" role="alert" hidden></p>
+				<div>
+					<button type="submit" class="admin-btn-primary" id="pf-save">Save profile</button>
+				</div>
+			</form>
+		</section>
+
 		<section class="admin-card" aria-label="Account">
 			<h2>Account</h2>
 			<p class="admin-status">Signed in as {identity.email}</p>
@@ -56,4 +131,62 @@ const logoutUrl = `${env.ACCESS_TEAM_DOMAIN || "https://login.invalid"}/cdn-cgi/
 			<div class="admin-theme" role="group" aria-label="Theme"><button type="button" data-theme-value="light" aria-pressed="false">Light</button><button type="button" data-theme-value="dark" aria-pressed="false">Dark</button></div>
 		</section>
 	</div>
+
+	<script>
+		import { adminErrorHint, toast } from "../../lib/admin/toast.ts";
+
+		const form = document.getElementById("profile-form");
+		const errEl = document.getElementById("pf-error");
+		const portraitInput = document.getElementById("pf-portrait");
+		const pickBtns = document.querySelectorAll("[data-portrait-pick]");
+
+		for (const btn of pickBtns) {
+			btn.addEventListener("click", () => {
+				const val = btn.getAttribute("data-portrait-pick") ?? "";
+				if (portraitInput instanceof HTMLInputElement) portraitInput.value = val;
+				for (const b of pickBtns) {
+					b.setAttribute("aria-pressed", String(b === btn));
+				}
+			});
+		}
+
+		form?.addEventListener("submit", async (e) => {
+			e.preventDefault();
+			if (errEl instanceof HTMLElement) errEl.hidden = true;
+			const val = (id: string) => {
+				const el = document.getElementById(id) as HTMLInputElement | HTMLTextAreaElement | null;
+				return el?.value ?? "";
+			};
+			const portrait = val("pf-portrait");
+			const res = await fetch("/admin/api/settings", {
+				method: "PUT",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({
+					authorName: val("pf-name"),
+					authorHandle: val("pf-handle"),
+					shortBio: val("pf-short-bio"),
+					bio: val("pf-bio"),
+					portfolioUrl: val("pf-portfolio"),
+					githubUrl: val("pf-github"),
+					contactEmail: val("pf-email"),
+					colophon: val("pf-colophon"),
+					portraitMediaId: portrait === "" ? null : portrait,
+				}),
+			});
+			if (!res.ok) {
+				let msg = `Save failed (${res.status})`;
+				try {
+					const b = (await res.json()) as { error?: string; detail?: string };
+					if (b.error) msg = adminErrorHint(b.error, b.detail);
+				} catch {}
+				if (errEl instanceof HTMLElement) {
+					errEl.textContent = msg;
+					errEl.hidden = false;
+				}
+				toast(msg, "err");
+				return;
+			}
+			toast("Profile saved");
+		});
+	</script>
 </Admin>

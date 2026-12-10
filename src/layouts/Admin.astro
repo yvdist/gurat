@@ -59,6 +59,7 @@ Astro.response.headers.set("Cache-Control", "no-store");
 			crossorigin
 		/>
 		<script src="/admin-theme.js" defer></script>
+		<script src="/admin-cmdk.js" defer></script>
 	</head>
 	<body class="admin">
 		<div class="admin-shell">
@@ -74,6 +75,7 @@ Astro.response.headers.set("Cache-Control", "no-store");
 					<a href="/admin/settings" aria-current={current === "settings" ? "page" : undefined}>Settings</a>
 				</div>
 				<div class="admin-foot">
+					<button type="button" class="admin-cmdk-trigger" data-cmdk-open>Quick jump · ⌘K</button>
 					<div class="admin-theme" role="group" aria-label="Theme"><button type="button" data-theme-value="light" aria-pressed="false">Light</button><button type="button" data-theme-value="dark" aria-pressed="false">Dark</button></div>
 					<a href="/">View site ↗</a>
 					<span>{email}</span>
@@ -84,5 +86,11 @@ Astro.response.headers.set("Cache-Control", "no-store");
 				<slot />
 			</main>
 		</div>
+		<dialog id="admin-cmdk" class="admin-cmdk" aria-label="Quick jump">
+			<div class="admin-cmdk-box">
+				<input id="admin-cmdk-input" type="search" placeholder="Jump to page or search posts…" autocomplete="off" />
+				<ul id="admin-cmdk-list" class="admin-cmdk-list"></ul>
+			</div>
+		</dialog>
 	</body>
 </html>
