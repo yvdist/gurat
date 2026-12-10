@@ -89,9 +89,15 @@ export async function hashScriptBody(body: string): Promise<string> {
 
 const ADMIN_DEV_HASHES = ADMIN_DEV_SCRIPT_HASHES.map((h) => `'${h}'`);
 
-/** Admin CSP with caller-supplied per-response script hashes appended. */
-export function adminCsp(isDev = false, extraHashes: string[] = []): string {
+/** Admin CSP with caller-supplied per-response script hashes and media origin. */
+export function adminCsp(
+	isDev = false,
+	extraHashes: string[] = [],
+	mediaOrigin: string | null = null,
+): string {
+	const img =
+		mediaOrigin === null ? "'self' blob:" : `'self' blob: ${mediaOrigin}`;
 	const scripts = ["'self'", ...extraHashes.map((h) => `'${h}'`)];
 	if (isDev) scripts.push(...ADMIN_DEV_HASHES);
-	return base("'self'", scripts.join(" "));
+	return base(img, scripts.join(" "));
 }

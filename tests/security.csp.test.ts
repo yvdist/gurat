@@ -79,6 +79,15 @@ describe("adminCsp", () => {
 		expect(csp).toContain("script-src 'self' 'sha256-abc123'");
 		expect(csp).not.toMatch(/script-src[^;]*'unsafe-inline'/);
 	});
+
+	it("appends the media origin to img-src when configured", () => {
+		const csp = adminCsp(false, [], "https://gurat-media.yvdist.com");
+		expect(csp).toContain(
+			"img-src 'self' blob: https://gurat-media.yvdist.com",
+		);
+		expect(csp).toContain("script-src 'self'");
+		expect(csp).not.toMatch(/script-src[^;]*'unsafe-inline'/);
+	});
 });
 
 describe("extractInlineScripts + hashScriptBody", () => {
