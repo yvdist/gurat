@@ -21,6 +21,11 @@ import {
 	validateLinkHref,
 } from "./editor/inserts";
 import {
+	docToMarkdown,
+	looksLikeMarkdown,
+	markdownToTiptap,
+} from "./editor/markdown";
+import {
 	fetchLibrary,
 	filesToFigures as filesToFiguresUpload,
 	insertFigureAt as insertFigureAtEditor,
@@ -38,25 +43,13 @@ import {
 	slashQueryAfterEdit,
 } from "./editor/slash";
 import { docToTiptap, tiptapToDoc } from "./editorDoc";
-
-// Writing-first editor island (plan Step 4). Mounted `client:only` from the
-// post pages. All metadata state lives here (`$state`); the Astro wrappers
-// pass initial values as props. Save/publish/translation/OG protocols are
-// byte-identical to the previous island — only the chrome changed.
-// Extension list is unchanged so `editorDoc.ts` round-trips still hold.
-
-interface TranslationCandidate {
-	id: string;
-	locale: "en" | "id";
-	title: string;
-	slug: string;
-	groupId: string | null;
-	updatedAt: number;
-}
+import { fileToVariants, uploadMedia } from "./mediaClient";
+import { generateOgImage } from "./ogImage";
 
 interface TagOption {
 	id: string;
 	slug: string;
+	label?: string;
 }
 
 interface MediaOption {
@@ -70,20 +63,18 @@ interface Props {
 	postId: string | null;
 	initialDoc: string;
 	initialUpdatedAt: number;
-	locale: "en" | "id";
-	groupId?: string | null;
-	candidates?: TranslationCandidate[];
-	/** Public media origin (MEDIA_BASE_URL); empty = same-origin. */
+	locale?: "en" | "id";
 	mediaBaseUrl?: string;
+	authorName?: string;
 	initialTitle?: string;
 	initialSlug?: string;
 	initialExcerpt?: string;
 	initialSeo?: string | null;
 	initialCoverId?: string | null;
 	initialTagIds?: string[];
-	/** Epoch ms, or null when unscheduled. */
 	initialPublishedAt?: number | null;
 	initialStatus?: "draft" | "published";
+	initialFeatured?: boolean;
 	allTags?: TagOption[];
 	allMedia?: MediaOption[];
 }
@@ -92,10 +83,9 @@ const {
 	postId: initialPostId,
 	initialDoc,
 	initialUpdatedAt,
-	locale,
-	groupId: initialGroupId = null,
-	candidates = [],
+	locale = "en",
 	mediaBaseUrl = "",
+	authorName = "Yudistira Eka Pratama",
 	initialTitle = "",
 	initialSlug = "",
 	initialExcerpt = "",
@@ -104,15 +94,11 @@ const {
 	initialTagIds = [],
 	initialPublishedAt = null,
 	initialStatus = "draft",
+	initialFeatured = false,
 	allTags = [],
 	allMedia = [],
 }: Props = $props();
 
-// Custom nodes (./editor/nodes) — names match the schema `type` values 1:1
-// so stored JSON round-trips through Tiptap unchanged.
-
-// mediaId → smallest-variant preview URL (populated from the library before
-// the editor mounts; uploads add entries synchronously before insertion).
 const previewUrls = new Map<string, string>();
 
 function previewUrl(mediaId: string): string {
@@ -125,53 +111,105 @@ function previewUrl(mediaId: string): string {
 const FigureView = createFigureView(previewUrl);
 
 let element: HTMLElement | null = $state(null);
+let titleEl: HTMLInputElement | null = $state(null);
+let excerptEl: HTMLTextAreaElement | null = $state(null);
 let editor: Editor | null = $state(null);
 let saveState: "saved" | "saving" | "offline" | "conflict" = $state("saved");
 let dirty = $state(false);
-/** Last non-conflict save failure, parsed from the API body (shown verbatim). */
 let saveError: string | null = $state(null);
 let conflictStamp: number | null = $state(null);
 let postId: string | null = $state(initialPostId);
 let expectedUpdatedAt = $state(initialUpdatedAt);
 let serverUpdatedAt = $state(initialUpdatedAt);
 let words = $state(0);
+let isBodyEmpty = $state(true);
 let focusMode = $state(false);
+let uploadingMedia = $state(false);
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 let nowTick = $state(Date.now());
 let tickTimer: ReturnType<typeof setInterval> | null = null;
 
-// Island-owned metadata (ids preserved so e2e fill/selectOption keep working).
+// Metadata
 let metaTitle = $state(initialTitle);
 let metaSlug = $state(initialSlug);
 let slugTouched = $state(initialSlug !== "");
 let metaExcerpt = $state(initialExcerpt);
 let metaSeo = $state(initialSeo ?? "");
 let seoOverride = $state(initialSeo !== null && initialSeo !== "");
-let metaLocale = $state<"en" | "id">(locale);
 let metaCover = $state(initialCoverId ?? "");
 let metaTags: string[] = $state([...initialTagIds]);
-let metaGroup: string | null = $state(initialGroupId);
+let tagsList: TagOption[] = $state([...allTags]);
 let status = $state<"draft" | "published">(initialStatus);
+let metaFeatured = $state(initialFeatured);
 let publishedAt = $state<number | null>(initialPublishedAt);
 let publishedDirty = $state(false);
-// datetime-local display value (local time); kept in sync from publishedAt
-// until the author edits it.
 let publishedInput = $state(
 	initialPublishedAt !== null && initialPublishedAt !== undefined
 		? new Date(initialPublishedAt).toISOString().slice(0, 16)
 		: "",
 );
 
+// Local backup recovery
+interface LocalBackup {
+	title: string;
+	slug: string;
+	excerpt: string;
+	contentJson: string;
+	savedAt: number;
+}
+let localBackup: LocalBackup | null = $state(null);
+const backupKey = $derived(`gurat-draft:${postId ?? "new"}`);
+
+function writeLocalBackup(): void {
+	if (!editor) return;
+	try {
+		const payload: LocalBackup = {
+			title: metaTitle,
+			slug: metaSlug,
+			excerpt: metaExcerpt,
+			contentJson: currentDocJson(),
+			savedAt: Date.now(),
+		};
+		localStorage.setItem(backupKey, JSON.stringify(payload));
+	} catch {
+		/* storage quota or private mode */
+	}
+}
+
+function clearLocalBackup(): void {
+	try {
+		localStorage.removeItem(backupKey);
+		localStorage.removeItem("gurat-draft:new");
+	} catch {}
+	localBackup = null;
+}
+
+function restoreLocalBackup(): void {
+	if (!localBackup || !editor) return;
+	metaTitle = localBackup.title;
+	metaSlug = localBackup.slug;
+	slugTouched = localBackup.slug !== "";
+	metaExcerpt = localBackup.excerpt;
+	try {
+		const parsed: unknown = JSON.parse(localBackup.contentJson);
+		editor.commands.setContent(docToTiptap(tiptapToDoc(parsed)));
+	} catch {}
+	localBackup = null;
+	markDirty();
+	requestAnimationFrame(() => fitExcerpt(excerptEl));
+}
+
+function discardLocalBackup(): void {
+	clearLocalBackup();
+}
+
+// Dialogs & Popovers
 let linkDialog: HTMLDialogElement | null = $state(null);
 let linkHref = $state("");
 let linkError = $state("");
-let pullquoteDialog: HTMLDialogElement | null = $state(null);
 let showDeleteConfirm = $state(false);
 let deleteSlug = $state("");
-let groupId: string | null = $state(initialGroupId);
-let linkTarget = $state("");
-let translationBusy = $state(false);
-let translationError: string | null = $state(null);
+
 interface LibraryItem {
 	id: string;
 	altDefault: string;
@@ -185,6 +223,7 @@ let imageDialog: HTMLDialogElement | null = $state(null);
 let library: LibraryItem[] = $state([]);
 let libraryFull: Media[] = $state([]);
 let libraryError: string | null = $state(null);
+let pickerFilter = $state("");
 let pickerMediaId = $state("");
 let pickerAlt = $state("");
 let pickerAltTouched = $state(false);
@@ -193,11 +232,18 @@ let pickerCaption = $state("");
 let pickerLayout = $state("inline");
 let pickerBusy = $state(false);
 let pickerError: string | null = $state(null);
-/** insert = figure at cursor; cover = set post cover; pair = two figures. */
 let pickerMode: "insert" | "cover" | "pair" = $state("insert");
-// Share image (spec 06 §6.4): client-generated 1200×630 PNG uploaded on
-// demand. `ogStamp` records title/cover at the last successful upload; any
-// drift shows a regenerate hint (never silent overwrite).
+
+const filteredLibrary = $derived.by(() => {
+	const q = pickerFilter.trim().toLowerCase();
+	if (q === "") return library;
+	return library.filter(
+		(m) =>
+			m.altDefault.toLowerCase().includes(q) || m.id.toLowerCase().includes(q),
+	);
+});
+
+// Share image (OG)
 let ogStamp: { title: string; cover: string } | null = $state(null);
 let ogStatus: string | null = $state(null);
 let ogBusy = $state(false);
@@ -252,7 +298,7 @@ function onTitleInput(value: string): void {
 }
 
 function wordCount(text: string): number {
-	const segmenter = new Intl.Segmenter(metaLocale, { granularity: "word" });
+	const segmenter = new Intl.Segmenter("en", { granularity: "word" });
 	let count = 0;
 	for (const seg of segmenter.segment(text)) {
 		if (seg.isWordLike === true) count++;
@@ -262,11 +308,11 @@ function wordCount(text: string): number {
 
 function refreshStats() {
 	if (!editor) return;
-	words = wordCount(editor.getText());
+	const txt = editor.getText();
+	words = wordCount(txt);
+	isBodyEmpty = txt.trim() === "" && !docHasContentBlocks();
 }
 
-// Figures-only posts have no words but are valid docs (server gates only
-// blank title/slug); any non-empty-paragraph block counts as content.
 function docHasContentBlocks(): boolean {
 	if (!editor) return false;
 	const content = editor.getJSON()?.content;
@@ -280,12 +326,10 @@ function docHasContentBlocks(): boolean {
 	return false;
 }
 const hasContentBlocks = $derived.by(() => {
-	// Depend on `words` so the checklist re-evaluates on every edit.
 	void words;
 	return docHasContentBlocks();
 });
 
-// Same formula as `renderDoc`: words / 200, min 1.
 const readingMinutes = $derived(Math.max(1, Math.round(words / 200)));
 
 function relTime(stamp: number, now: number): string {
@@ -307,25 +351,45 @@ const statusGlyph = $derived(
 			: "● PUBLISHED"
 		: "○ DRAFT",
 );
-const statusText = $derived(
-	saveState === "saving"
-		? "SAVING…"
-		: saveState === "offline"
-			? "OFFLINE"
-			: saveState === "conflict"
-				? "CONFLICT"
-				: `${statusGlyph} · SAVED ${relTime(serverUpdatedAt, nowTick)}`,
-);
+const statusText = $derived.by(() => {
+	if (saveState === "saving") return "SAVING…";
+	if (saveState === "offline") return "OFFLINE · SAVED LOCALLY";
+	if (saveState === "conflict") return "CONFLICT";
+	if (postId === null || serverUpdatedAt === 0) {
+		return dirty ? "○ NEW DRAFT · UNSAVED CHANGES" : "○ NEW DRAFT · UNSAVED";
+	}
+	return `${statusGlyph} · SAVED ${relTime(serverUpdatedAt, nowTick)}`;
+});
 
 function markDirty() {
 	dirty = true;
+	saveError = null;
 	if (saveState !== "conflict") saveState = "saving";
+	writeLocalBackup();
 	if (saveTimer) clearTimeout(saveTimer);
-	saveTimer = setTimeout(() => void save(false), 2000);
+	saveTimer = setTimeout(() => void save(false), 1800);
 }
 
 function currentDocJson(): string {
 	return currentDocJsonOf(editor, initialDoc);
+}
+
+async function readApiError(res: Response): Promise<string> {
+	try {
+		const b = (await res.json()) as { error?: unknown; detail?: unknown };
+		const code = typeof b.error === "string" ? b.error : `HTTP ${res.status}`;
+		const detail =
+			typeof b.detail === "string" && b.detail !== "" ? ` (${b.detail})` : "";
+		if (code === "slug-conflict")
+			return "Slug is already used by another post.";
+		if (code === "bad-request" && detail.includes("title"))
+			return "Add a title before saving.";
+		if (code === "bad-request" && detail.includes("slug"))
+			return "Slug must be lowercase letters, numbers, and hyphens.";
+		return `${code}${detail}`;
+	} catch {
+		return `Save failed (HTTP ${res.status})`;
+	}
 }
 
 async function save(overwrite: boolean): Promise<boolean> {
@@ -336,31 +400,41 @@ async function save(overwrite: boolean): Promise<boolean> {
 	}
 	if (!navigator.onLine) {
 		saveState = "offline";
+		writeLocalBackup();
 		return false;
 	}
+	// If post is brand new and title/slug are both empty, keep as unsaved local draft instead of 400 error.
+	if (postId === null && metaTitle.trim() === "" && metaSlug.trim() === "") {
+		saveState = "saved";
+		return false;
+	}
+	const effectiveTitle = metaTitle.trim() || "Untitled";
+	const effectiveSlug =
+		metaSlug.trim() || slugify(effectiveTitle) || `draft-${Date.now()}`;
+	if (metaSlug.trim() === "") metaSlug = effectiveSlug;
+
 	saveState = "saving";
 	const coverValue = metaCover;
 	const base = {
-		locale: metaLocale,
-		slug: metaSlug,
-		title: metaTitle,
+		locale,
+		slug: effectiveSlug,
+		title: effectiveTitle,
 		excerpt: metaExcerpt,
 		seoDescription: seoOverride ? metaSeo || null : null,
 		coverMediaId: coverValue === "" ? null : coverValue,
-		translationGroupId: groupId,
 		tagIds: [...metaTags],
+		featured: metaFeatured,
 		contentJson: currentDocJson(),
+		...(publishedDirty ? { publishedAt } : {}),
 	};
-	// `publishedAt` travels ONLY when the DETAILS schedule pill changed it;
-	// omitting the key preserves prior behavior (zod optional).
-	const scheduled = publishedDirty ? { publishedAt } : {};
+
 	try {
 		let res: Response;
 		if (postId === null) {
 			res = await fetch("/admin/api/posts", {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ ...base, ...scheduled }),
+				body: JSON.stringify(base),
 			});
 		} else {
 			res = await fetch(`/admin/api/posts/${postId}`, {
@@ -368,19 +442,27 @@ async function save(overwrite: boolean): Promise<boolean> {
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({
 					...base,
-					...scheduled,
 					expectedUpdatedAt: overwrite ? serverUpdatedAt : expectedUpdatedAt,
 				}),
 			});
 		}
 		if (res.status === 409) {
-			const data = (await res.json()) as { currentUpdatedAt?: number };
+			const data = (await res.json()) as {
+				error?: string;
+				currentUpdatedAt?: number;
+			};
+			if (data.error === "slug-conflict") {
+				saveError = "That slug is already in use. Change it in DETAILS.";
+				saveState = "saved";
+				return false;
+			}
 			conflictStamp = data.currentUpdatedAt ?? null;
 			serverUpdatedAt = data.currentUpdatedAt ?? serverUpdatedAt;
 			saveState = "conflict";
 			return false;
 		}
 		if (!res.ok) {
+			saveError = await readApiError(res);
 			saveState = "saved";
 			return false;
 		}
@@ -394,90 +476,19 @@ async function save(overwrite: boolean): Promise<boolean> {
 		dirty = false;
 		publishedDirty = false;
 		saveError = null;
+		saveState = "saved";
+		clearLocalBackup();
 		if (wasNew) {
-			// First save created the row: reflect the canonical URL without
-			// reloading (refresh-safe, keeps editor state).
 			window.history.replaceState(null, "", `/admin/posts/${data.post.id}`);
 		}
 		return true;
 	} catch {
 		saveState = navigator.onLine ? "saved" : "offline";
+		saveError = "Network error while saving. Local backup preserved.";
 		return false;
 	}
 }
 
-const otherLocale = locale === "en" ? "id" : "en";
-
-/** "Create translation": duplicate this document as a new draft in the
- * other locale, sharing a translation group. Generates the group when
- * this post has none (saving it here first). */
-async function createTranslation(): Promise<void> {
-	if (translationBusy) return;
-	translationBusy = true;
-	translationError = null;
-	try {
-		const gid = groupId ?? crypto.randomUUID();
-		if (groupId === null) {
-			groupId = gid;
-			metaGroup = gid;
-			const ok = await save(false);
-			if (!ok) throw new Error("save failed");
-		}
-		const res = await fetch("/admin/api/posts", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({
-				locale: otherLocale,
-				slug: metaSlug,
-				title: metaTitle,
-				excerpt: metaExcerpt,
-				contentJson: currentDocJson(),
-				translationGroupId: gid,
-				tagIds: [...metaTags],
-			}),
-		});
-		if (!res.ok) throw new Error(`create failed (${res.status})`);
-		const data = (await res.json()) as { post: { id: string } };
-		window.location.href = `/admin/posts/${data.post.id}`;
-	} catch (err) {
-		translationError =
-			err instanceof Error ? err.message : "translation failed";
-		translationBusy = false;
-	}
-}
-
-/** "Link existing": pair with an ungrouped other-locale post by writing
- * the group id to both rows. */
-async function linkExisting(): Promise<void> {
-	if (translationBusy || linkTarget === "") return;
-	translationBusy = true;
-	translationError = null;
-	try {
-		const target = candidates.find((c) => c.id === linkTarget);
-		if (!target) throw new Error("post not found");
-		const gid = groupId ?? target.groupId ?? crypto.randomUUID();
-		const raw = await fetch(`/admin/api/posts/${target.id}`, {
-			method: "PUT",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({
-				translationGroupId: gid,
-				expectedUpdatedAt: target.updatedAt,
-			}),
-		});
-		// Target stamp is unknown; refetch it from the post list on 409.
-		if (raw.status === 409)
-			throw new Error("target changed — reload and retry");
-		if (!raw.ok) throw new Error(`link failed (${raw.status})`);
-		groupId = gid;
-		metaGroup = gid;
-		const ok = await save(false);
-		if (!ok) throw new Error("save failed");
-		window.location.reload();
-	} catch (err) {
-		translationError = err instanceof Error ? err.message : "link failed";
-		translationBusy = false;
-	}
-}
 async function reloadServer() {
 	window.location.reload();
 }
@@ -498,8 +509,6 @@ const checklistReady = $derived(
 	checklistTitle && checklistSlug && checklistBody,
 );
 
-// Excerpt autogrow: page scroll owns growth, the field never scrolls
-// internally. Called from oninput and once after mount/hydration.
 function fitExcerpt(el: HTMLTextAreaElement | null): void {
 	if (!el) return;
 	el.style.height = "auto";
@@ -511,8 +520,6 @@ function openPublishDialog(): void {
 	publishDialog?.showModal();
 }
 
-// Server rejection → one-line English hint (codes already returned by
-// publishPostService; no API change).
 async function publishHint(res: Response): Promise<string> {
 	let body: { error?: unknown; detail?: unknown } = {};
 	try {
@@ -540,8 +547,8 @@ async function confirmPublish(): Promise<void> {
 	publishBusy = true;
 	publishError = null;
 	try {
-		const dirtyJson = dirty ? currentDocJson() : undefined;
-		if (dirty) {
+		const dirtyJson = dirty || postId === null ? currentDocJson() : undefined;
+		if (dirty || postId === null) {
 			const ok = await save(false);
 			if (!ok) {
 				if (saveState === "conflict")
@@ -597,7 +604,10 @@ async function remove() {
 		headers: { "Content-Type": "application/json" },
 		body: "{}",
 	});
-	if (res.ok) window.location.href = "/admin/posts";
+	if (res.ok) {
+		clearLocalBackup();
+		window.location.href = "/admin/posts";
+	}
 }
 
 function stripLinkAttrs(html: string): string {
@@ -635,7 +645,6 @@ function applyLink() {
 
 function insertPullquote() {
 	insertPullquoteAt(editor);
-	pullquoteDialog?.close();
 	markDirty();
 }
 
@@ -653,11 +662,11 @@ function togglePullquote(): void {
 function beforeUnload(e: BeforeUnloadEvent) {
 	if (dirty) e.preventDefault();
 }
+
 interface MediaListResponse {
 	media?: (Media & { useCount?: number })[];
 }
 
-/** Fetch the library; populate preview URLs + picker list. */
 async function refreshLibrary(): Promise<void> {
 	libraryError = null;
 	try {
@@ -683,6 +692,7 @@ async function refreshLibrary(): Promise<void> {
 
 function openImageDialog(mode: "insert" | "cover" | "pair" = "insert"): void {
 	pickerMode = mode;
+	pickerFilter = "";
 	pickerMediaId = "";
 	pickerAlt = "";
 	pickerAltTouched = false;
@@ -692,6 +702,14 @@ function openImageDialog(mode: "insert" | "cover" | "pair" = "insert"): void {
 	pickerError = null;
 	imageDialog?.showModal();
 	void refreshLibrary();
+}
+
+function selectLibraryItem(item: LibraryItem): void {
+	pickerMediaId = item.id;
+	if (!pickerAltTouched) {
+		pickerAlt = item.altDefault || "Photo";
+		pickerAltTouched = pickerAlt !== "";
+	}
 }
 
 function insertFigureAt(
@@ -715,11 +733,7 @@ function insertFromPicker(): void {
 		markDirty();
 		return;
 	}
-	if (!pickerAltTouched && !pickerDecorative) {
-		pickerError = "Alt text is required (or tick decorative).";
-		return;
-	}
-	const alt = pickerDecorative ? "" : pickerAlt.trim();
+	const alt = pickerDecorative ? "" : pickerAlt.trim() || "Photo";
 	if (pickerMode === "pair") {
 		insertFigurePair(editor, pickerMediaId, alt, pickerCaption.trim());
 		markDirty();
@@ -732,8 +746,12 @@ function insertFromPicker(): void {
 async function pickerUpload(file: File): Promise<void> {
 	pickerBusy = true;
 	pickerError = null;
+	const fallbackAlt = file.name
+		.replace(/\.[^.]+$/, "")
+		.replaceAll(/[-_]+/g, " ");
+	const altToUse = pickerAlt.trim() || fallbackAlt;
 	try {
-		const { id } = await uploadOneImage(file, pickerAlt.trim(), {
+		const { id } = await uploadOneImage(file, altToUse, {
 			fetchMedia: async () => ({ media: [] }),
 			mediaBaseUrl,
 			fileToVariants,
@@ -741,6 +759,10 @@ async function pickerUpload(file: File): Promise<void> {
 		});
 		await refreshLibrary();
 		pickerMediaId = id;
+		if (!pickerAltTouched) {
+			pickerAlt = altToUse;
+			pickerAltTouched = true;
+		}
 		markDirty();
 	} catch (err) {
 		pickerError = err instanceof Error ? err.message : "upload failed";
@@ -749,26 +771,33 @@ async function pickerUpload(file: File): Promise<void> {
 	}
 }
 
-/** Pipeline for dropped/pasted files: variants → upload → insert at cursor. */
 async function filesToFigures(files: File[]): Promise<void> {
 	if (!editor) return;
-	await filesToFiguresUpload(editor, files, {
-		fetchMedia: async () => ({ media: [] }),
-		mediaBaseUrl,
-		fileToVariants,
-		uploadMedia,
-		onPreview: (id, url) => previewUrls.set(id, url),
-		onError: () => {
-			saveState = "saved";
-		},
-	});
+	uploadingMedia = true;
+	try {
+		await filesToFiguresUpload(editor, files, {
+			fetchMedia: async () => ({ media: [] }),
+			mediaBaseUrl,
+			fileToVariants,
+			uploadMedia,
+			onPreview: (id, url) => previewUrls.set(id, url),
+			onError: (msg) => {
+				saveError = msg || "Image upload failed.";
+				saveState = "saved";
+			},
+		});
+		markDirty();
+	} finally {
+		uploadingMedia = false;
+	}
 }
 
-// Selection-driven floating UI (custom Svelte over coordsAtPos, no new deps).
+// Selection-driven floating UI + empty-line `+` trigger
 let selTick = $state(0);
 let bubblePos: { x: number; y: number } | null = $state(null);
 let bubbleForFigure = $state(false);
 let showLinkPopover = $state(false);
+let emptyLineTop: number | null = $state(null);
 let selectedFig: {
 	mediaId: string;
 	alt: string;
@@ -776,31 +805,55 @@ let selectedFig: {
 	layout: string;
 } | null = $state(null);
 
+function clampX(x: number, pad = 160): number {
+	if (typeof window === "undefined") return x;
+	return Math.min(Math.max(x, pad), window.innerWidth - pad);
+}
+
 function refreshSelection(): void {
 	selTick++;
 	if (!editor) {
 		bubblePos = null;
 		selectedFig = null;
+		emptyLineTop = null;
 		return;
 	}
 	try {
 		const sel = editor.state.selection as unknown as {
 			empty: boolean;
 			from: number;
+			$from?: { parent: { type: { name: string }; content: { size: number } } };
 			node?: { type: { name: string }; attrs: Record<string, string> };
 		};
+		if (
+			sel.empty &&
+			sel.$from?.parent?.type?.name === "paragraph" &&
+			sel.$from.parent.content.size === 0
+		) {
+			const c = editor.view.coordsAtPos(sel.from);
+			emptyLineTop = c.top;
+		} else {
+			emptyLineTop = null;
+		}
+
 		if (!sel.empty && !showLinkPopover) {
 			const coords = editor.view.coordsAtPos(sel.from);
-			bubblePos = { x: (coords.left + coords.right) / 2, y: coords.top };
+			bubblePos = {
+				x: clampX((coords.left + coords.right) / 2),
+				y: Math.max(56, coords.top),
+			};
 			bubbleForFigure = false;
-		} else {
+		} else if (!showLinkPopover) {
 			bubblePos = null;
 			bubbleForFigure = false;
 		}
 		const node = sel.node;
 		if (node && node.type.name === "figure") {
 			const coords = editor.view.coordsAtPos(sel.from);
-			bubblePos = { x: (coords.left + coords.right) / 2, y: coords.top };
+			bubblePos = {
+				x: clampX((coords.left + coords.right) / 2),
+				y: Math.max(56, coords.top),
+			};
 			bubbleForFigure = true;
 			selectedFig = {
 				mediaId: node.attrs.mediaId ?? "",
@@ -812,8 +865,9 @@ function refreshSelection(): void {
 			selectedFig = null;
 		}
 	} catch {
-		bubblePos = null;
+		if (!showLinkPopover) bubblePos = null;
 		selectedFig = null;
+		emptyLineTop = null;
 	}
 }
 
@@ -829,8 +883,20 @@ function setFigureCaption(caption: string): void {
 	markDirty();
 }
 
-// Slash menu: custom keydown `/` combobox issuing the same insert commands.
-// State ($state) stays here; item list + edit ops live in ./editor/slash.
+function setFigureAlt(alt: string): void {
+	editor?.chain().focus().updateAttributes("figure", { alt }).run();
+	if (selectedFig) selectedFig = { ...selectedFig, alt };
+	markDirty();
+}
+
+function removeSelectedFigure(): void {
+	editor?.chain().focus().deleteSelection().run();
+	selectedFig = null;
+	bubblePos = null;
+	markDirty();
+}
+
+// Slash menu
 let slashOpen = $state(false);
 let slashFrom = $state(0);
 let slashQuery = $state("");
@@ -853,6 +919,28 @@ function slashItems(): SlashItem[] {
 			refreshSelection();
 			markDirty();
 		},
+		toggleHeading: (level) => {
+			editor?.chain().focus().toggleHeading({ level }).run();
+			refreshSelection();
+			markDirty();
+		},
+		toggleBulletList: () => {
+			editor?.chain().focus().toggleBulletList().run();
+			refreshSelection();
+			markDirty();
+		},
+		toggleOrderedList: () => {
+			editor?.chain().focus().toggleOrderedList().run();
+			refreshSelection();
+			markDirty();
+		},
+		toggleCodeBlock: () => {
+			editor?.chain().focus().toggleCodeBlock().run();
+			refreshSelection();
+			markDirty();
+		},
+		insertPullquote: () => insertPullquote(),
+		insertFootnote: () => insertFootnote(),
 	});
 }
 
@@ -865,7 +953,15 @@ function openSlashMenu(): void {
 	slashIndex = 0;
 	try {
 		const coords = editor.view.coordsAtPos(editor.state.selection.from);
-		slashPos = { x: coords.left, y: coords.bottom };
+		const x =
+			typeof window !== "undefined"
+				? Math.min(coords.left, window.innerWidth - 280)
+				: coords.left;
+		const y =
+			typeof window !== "undefined"
+				? Math.min(coords.bottom + 4, window.innerHeight - 260)
+				: coords.bottom + 4;
+		slashPos = { x: Math.max(16, x), y: Math.max(60, y) };
 	} catch {
 		slashPos = null;
 	}
@@ -876,10 +972,6 @@ function closeSlashMenu(): void {
 	slashQuery = "";
 	slashIndex = 0;
 	slashPos = null;
-}
-
-function deleteSlashText(): void {
-	deleteSlashTextAt(editor, slashFrom);
 }
 
 function pickSlashItem(item: SlashItem): void {
@@ -897,19 +989,27 @@ function syncSlashQuery(): void {
 	slashIndex = 0;
 }
 
-// DETAILS slide-over.
+// DETAILS slide-over + inline tag creation
 let detailsOpen = $state(false);
 let detailsEl: HTMLElement | null = $state(null);
 let tagPickerOpen = $state(false);
 let tagFilter = $state("");
-let seoEditing = $state(false);
+let tagCreateBusy = $state(false);
+let tagCreateError = $state<string | null>(null);
 const tagSuggestions = $derived(
-	allTags.filter(
+	tagsList.filter(
 		(t) =>
 			!metaTags.includes(t.id) &&
-			t.slug.toLowerCase().includes(tagFilter.toLowerCase()),
+			(t.slug.toLowerCase().includes(tagFilter.toLowerCase()) ||
+				(t.label ?? t.slug).toLowerCase().includes(tagFilter.toLowerCase())),
 	),
 );
+const canCreateTag = $derived.by(() => {
+	const clean = tagFilter.trim();
+	const slug = slugify(clean);
+	if (clean === "" || slug === "") return false;
+	return !tagsList.some((t) => t.slug === slug);
+});
 const detailsPrevFocus: { el: Element | null } = { el: null };
 
 function openDetails(): void {
@@ -952,7 +1052,6 @@ function setScheduleMode(mode: "now" | "schedule"): void {
 		publishedAt = null;
 		publishedInput = "";
 	} else if (publishedAt === null) {
-		// Default to one hour out, formatted for datetime-local.
 		const d = new Date(Date.now() + 3600000);
 		publishedInput = d.toISOString().slice(0, 16);
 		publishedAt = d.getTime();
@@ -974,6 +1073,38 @@ function addTag(id: string): void {
 		markDirty();
 	}
 	tagFilter = "";
+	tagCreateError = null;
+}
+
+async function createInlineTag(): Promise<void> {
+	const name = tagFilter.trim();
+	const slug = slugify(name);
+	if (!name || !slug || tagCreateBusy) return;
+	tagCreateBusy = true;
+	tagCreateError = null;
+	try {
+		const res = await fetch("/admin/api/tags", {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ slug, label: name }),
+		});
+		if (!res.ok) {
+			tagCreateError = `Could not create tag (${res.status}).`;
+			return;
+		}
+		const data = (await res.json()) as {
+			tag: { id: string; slug: string; labelEn?: string };
+		};
+		tagsList = [
+			...tagsList,
+			{ id: data.tag.id, slug: data.tag.slug, label: data.tag.labelEn ?? name },
+		];
+		addTag(data.tag.id);
+	} catch {
+		tagCreateError = "Network error creating tag.";
+	} finally {
+		tagCreateBusy = false;
+	}
 }
 
 function removeTag(id: string): void {
@@ -981,14 +1112,49 @@ function removeTag(id: string): void {
 	markDirty();
 }
 
-function tagSlug(id: string): string {
-	return allTags.find((t) => t.id === id)?.slug ?? id;
+function tagLabel(id: string): string {
+	const found = tagsList.find((t) => t.id === id);
+	return found?.label ?? found?.slug ?? id;
 }
 
-// PREVIEW mode: client-side renderDoc into the public article container.
+// Markdown export
+let mdStatus = $state<string | null>(null);
+function buildCurrentMarkdown(): string {
+	const json = editor ? editor.getJSON() : { type: "doc", content: [] };
+	const doc = tiptapToDoc(json);
+	return docToMarkdown(doc, {
+		title: metaTitle || "Untitled",
+		excerpt: metaExcerpt,
+		slug: metaSlug || slugify(metaTitle) || "untitled",
+		tags: metaTags.map(tagLabel),
+	});
+}
+
+async function copyMarkdown(): Promise<void> {
+	const md = buildCurrentMarkdown();
+	if (navigator.clipboard) {
+		await navigator.clipboard.writeText(md);
+		mdStatus = "Markdown copied.";
+		setTimeout(() => {
+			mdStatus = null;
+		}, 2000);
+	}
+}
+
+function downloadMarkdown(): void {
+	const md = buildCurrentMarkdown();
+	const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
+	const url = URL.createObjectURL(blob);
+	const a = document.createElement("a");
+	a.href = url;
+	a.download = `${metaSlug || slugify(metaTitle) || "post"}.md`;
+	a.click();
+	URL.revokeObjectURL(url);
+}
+
+// Full-fidelity PREVIEW mode
 let previewOpen = $state(false);
 let previewWidth: "desktop" | "mobile" = $state("desktop");
-let previewTick = $state(0);
 let previewHtml = $state("");
 let previewToc: TocEntry[] = $state([]);
 let previewError: string | null = $state(null);
@@ -1005,7 +1171,7 @@ function refreshPreview(): void {
 		for (const m of libraryFull) media.set(m.id, m);
 		const doc = tiptapToDoc(editor.getJSON());
 		const result = renderDoc(doc, {
-			locale: metaLocale,
+			locale: "en",
 			media,
 			baseUrl: mediaBaseUrl,
 			coverMediaId: metaCover === "" ? null : metaCover,
@@ -1021,10 +1187,7 @@ function refreshPreview(): void {
 
 function togglePreview(): void {
 	previewOpen = !previewOpen;
-	if (previewOpen) {
-		previewTick++;
-		refreshPreview();
-	}
+	if (previewOpen) refreshPreview();
 }
 
 function toggleFocus(): void {
@@ -1034,28 +1197,27 @@ function toggleFocus(): void {
 
 function coverSrc(): string {
 	if (metaCover === "") return "";
-	const lib = library.find((m) => m.id === metaCover);
-	if (lib) {
+	const full = libraryFull.find((m) => m.id === metaCover);
+	if (full) {
 		try {
-			const full = libraryFull.find((m) => m.id === metaCover);
-			if (full) return smallestVariantUrl(full, mediaBaseUrl);
-		} catch {
-			/* fall through to the id preview */
-		}
+			return smallestVariantUrl(full, mediaBaseUrl);
+		} catch {}
+	}
+	if (
+		library.some((m) => m.id === metaCover) ||
+		allMedia.some((m) => m.id === metaCover)
+	) {
 		return previewUrl(metaCover);
 	}
-	if (allMedia.some((m) => m.id === metaCover)) return previewUrl(metaCover);
 	return "";
 }
 
 function globalKeydown(e: KeyboardEvent): void {
-	const target = e.target as HTMLElement | null;
-	const inField =
-		target !== null &&
-		(target.tagName === "INPUT" ||
-			target.tagName === "TEXTAREA" ||
-			target.tagName === "SELECT" ||
-			target.isContentEditable);
+	if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+		e.preventDefault();
+		void save(false);
+		return;
+	}
 	if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "p") {
 		e.preventDefault();
 		togglePreview();
@@ -1076,6 +1238,13 @@ function globalKeydown(e: KeyboardEvent): void {
 		}
 		return;
 	}
+	const target = e.target as HTMLElement | null;
+	const inField =
+		target !== null &&
+		(target.tagName === "INPUT" ||
+			target.tagName === "TEXTAREA" ||
+			target.tagName === "SELECT" ||
+			target.isContentEditable);
 	if (inField || slashOpen) return;
 	if (e.key.toLowerCase() === "f" && !e.metaKey && !e.ctrlKey && !e.altKey) {
 		toggleFocus();
@@ -1088,40 +1257,6 @@ function globalKeydown(e: KeyboardEvent): void {
 }
 
 onMount(() => {
-	// Adopt legacy page-level meta inputs when the new props are empty
-	// (back-compat while the Astro wrappers migrate to island props).
-	const adopt = (id: string): string => {
-		const el = document.getElementById(id) as
-			| HTMLInputElement
-			| HTMLTextAreaElement
-			| HTMLSelectElement
-			| null;
-		return el?.value ?? "";
-	};
-	if (metaTitle === "") {
-		const v = adopt("meta-title");
-		if (v !== "") metaTitle = v;
-	}
-	if (metaSlug === "") {
-		const v = adopt("meta-slug");
-		if (v !== "") {
-			metaSlug = v;
-			slugTouched = true;
-		}
-	}
-	if (metaExcerpt === "") {
-		const v = adopt("meta-excerpt");
-		if (v !== "") metaExcerpt = v;
-	}
-	if (metaSeo === "") {
-		const v = adopt("meta-seo");
-		if (v !== "") {
-			metaSeo = v;
-			seoOverride = true;
-		}
-	}
-	// Library first so figure previews resolve to real variant URLs on the
-	// initial render (same prefix rule as the server renderer).
 	void (async () => {
 		await refreshLibrary();
 		let parsed: unknown;
@@ -1149,6 +1284,14 @@ onMount(() => {
 			editorProps: {
 				transformPastedHTML: (html) => stripLinkAttrs(html),
 				handleKeyDown: (_view, event) => {
+					if (
+						(event.metaKey || event.ctrlKey) &&
+						event.key.toLowerCase() === "k"
+					) {
+						event.preventDefault();
+						openLinkDialog();
+						return true;
+					}
 					if (slashOpen) {
 						const list = slashFiltered;
 						if (event.key === "ArrowDown") {
@@ -1201,12 +1344,30 @@ onMount(() => {
 				},
 				handlePaste: (_view, event) => {
 					const files = event.clipboardData?.files;
-					if (!files || files.length === 0) return false;
-					const images = [...files].filter((f) => f.type.startsWith("image/"));
-					if (images.length === 0) return false;
-					event.preventDefault();
-					void filesToFigures(images);
-					return true;
+					if (files && files.length > 0) {
+						const images = [...files].filter((f) =>
+							f.type.startsWith("image/"),
+						);
+						if (images.length > 0) {
+							event.preventDefault();
+							void filesToFigures(images);
+							return true;
+						}
+					}
+					const html = event.clipboardData?.getData("text/html") ?? "";
+					const text = event.clipboardData?.getData("text/plain") ?? "";
+					if (html === "" && text !== "" && looksLikeMarkdown(text) && editor) {
+						event.preventDefault();
+						const doc = markdownToTiptap(text);
+						editor
+							.chain()
+							.focus()
+							.insertContent(docToTiptap(doc).content ?? [])
+							.run();
+						markDirty();
+						return true;
+					}
+					return false;
 				},
 			},
 			onUpdate: ({ editor: e }) => {
@@ -1229,15 +1390,35 @@ onMount(() => {
 			onSelectionUpdate: () => {
 				refreshSelection();
 			},
+			onTransaction: () => {
+				selTick++;
+			},
 			onCreate: ({ editor: e }) => {
-				words = wordCount(e.getText());
+				const txt = e.getText();
+				words = wordCount(txt);
+				isBodyEmpty = txt.trim() === "" && !docHasContentBlocks();
 			},
 		});
+
+		// Check local draft recovery
+		try {
+			const rawBackup = localStorage.getItem(backupKey);
+			if (rawBackup) {
+				const parsedBackup = JSON.parse(rawBackup) as LocalBackup;
+				if (
+					parsedBackup.savedAt > serverUpdatedAt &&
+					(parsedBackup.title !== metaTitle ||
+						parsedBackup.excerpt !== metaExcerpt ||
+						parsedBackup.contentJson !== initialDoc)
+				) {
+					localBackup = parsedBackup;
+				}
+			}
+		} catch {}
+
 		window.addEventListener("beforeunload", beforeUnload);
 		window.addEventListener("keydown", globalKeydown);
-		fitExcerpt(
-			document.getElementById("meta-excerpt") as HTMLTextAreaElement | null,
-		);
+		fitExcerpt(excerptEl);
 		tickTimer = setInterval(() => {
 			nowTick = Date.now();
 		}, 30000);
@@ -1260,8 +1441,24 @@ onDestroy(() => {
 	<!-- Sticky top bar -->
 	<header class="ed-top">
 		<a class="ed-back" href="/admin/posts">← ALL POSTS</a>
-		<p class="ed-status" role="status" aria-live="polite">{statusText}</p>
+		<p class="ed-status" role="status" aria-live="polite">
+			{statusText}
+			{#if metaFeatured}
+				<span class="ed-featured-pill"> · ★ FEATURED</span>
+			{/if}
+			{#if uploadingMedia}
+				<span> · UPLOADING IMAGE…</span>
+			{/if}
+		</p>
 		<div class="ed-top-actions">
+			<button
+				type="button"
+				class="ed-btn ed-btn-ghost"
+				onclick={() => void save(false)}
+				title="Save (Ctrl/Cmd + S)"
+			>
+				SAVE
+			</button>
 			<button
 				type="button"
 				class="ed-btn ed-btn-ghost"
@@ -1288,6 +1485,198 @@ onDestroy(() => {
 		</div>
 	</header>
 
+	<!-- Slim sticky formatting toolbar (hidden in Focus Mode and Preview) -->
+	{#if !focusMode && !previewOpen}
+		<div class="ed-toolbar" role="toolbar" aria-label="Formatting toolbar" data-sel={selTick}>
+			<button
+				type="button"
+				class="ed-tb-btn"
+				aria-pressed={editor?.isActive("heading", { level: 2 }) ?? false}
+				title="Heading 2"
+				onclick={() => {
+					editor?.chain().focus().toggleHeading({ level: 2 }).run();
+					markDirty();
+				}}
+			>
+				H2
+			</button>
+			<button
+				type="button"
+				class="ed-tb-btn"
+				aria-pressed={editor?.isActive("heading", { level: 3 }) ?? false}
+				title="Heading 3"
+				onclick={() => {
+					editor?.chain().focus().toggleHeading({ level: 3 }).run();
+					markDirty();
+				}}
+			>
+				H3
+			</button>
+			<span class="ed-tb-sep" aria-hidden="true"></span>
+			<button
+				type="button"
+				class="ed-tb-btn"
+				aria-pressed={editor?.isActive("bold") ?? false}
+				title="Bold (Ctrl+B)"
+				onclick={() => {
+					editor?.chain().focus().toggleBold().run();
+					markDirty();
+				}}
+			>
+				<strong>B</strong>
+			</button>
+			<button
+				type="button"
+				class="ed-tb-btn"
+				aria-pressed={editor?.isActive("italic") ?? false}
+				title="Italic (Ctrl+I)"
+				onclick={() => {
+					editor?.chain().focus().toggleItalic().run();
+					markDirty();
+				}}
+			>
+				<em>I</em>
+			</button>
+			<button
+				type="button"
+				class="ed-tb-btn"
+				aria-pressed={editor?.isActive("code") ?? false}
+				title="Inline code"
+				onclick={() => {
+					editor?.chain().focus().toggleCode().run();
+					markDirty();
+				}}
+			>
+				&lt;/&gt;
+			</button>
+			<button
+				type="button"
+				class="ed-tb-btn"
+				aria-pressed={editor?.isActive("link") ?? false}
+				title="Link (Ctrl+K)"
+				onclick={openLinkDialog}
+			>
+				Link
+			</button>
+			<span class="ed-tb-sep" aria-hidden="true"></span>
+			<button
+				type="button"
+				class="ed-tb-btn"
+				aria-pressed={editor?.isActive("bulletList") ?? false}
+				title="Bullet list"
+				onclick={() => {
+					editor?.chain().focus().toggleBulletList().run();
+					markDirty();
+				}}
+			>
+				• List
+			</button>
+			<button
+				type="button"
+				class="ed-tb-btn"
+				aria-pressed={editor?.isActive("orderedList") ?? false}
+				title="Numbered list"
+				onclick={() => {
+					editor?.chain().focus().toggleOrderedList().run();
+					markDirty();
+				}}
+			>
+				1. List
+			</button>
+			<button
+				type="button"
+				class="ed-tb-btn"
+				aria-pressed={editor?.isActive("blockquote") ?? false}
+				title="Quote"
+				onclick={() => {
+					editor?.chain().focus().toggleBlockquote().run();
+					markDirty();
+				}}
+			>
+				Quote
+			</button>
+			<button
+				type="button"
+				class="ed-tb-btn"
+				aria-pressed={editor?.isActive("pullquote") ?? false}
+				title="Pullquote"
+				onclick={togglePullquote}
+			>
+				Pullquote
+			</button>
+			<button
+				type="button"
+				class="ed-tb-btn"
+				aria-pressed={editor?.isActive("codeBlock") ?? false}
+				title="Code block"
+				onclick={() => {
+					editor?.chain().focus().toggleCodeBlock().run();
+					markDirty();
+				}}
+			>
+				Code
+			</button>
+			<button
+				type="button"
+				class="ed-tb-btn"
+				title="Divider"
+				onclick={() => {
+					editor?.chain().focus().setHorizontalRule().run();
+					markDirty();
+				}}
+			>
+				—
+			</button>
+			<button
+				type="button"
+				class="ed-tb-btn"
+				title="Footnote"
+				onclick={insertFootnote}
+			>
+				Note
+			</button>
+			<button
+				type="button"
+				class="ed-tb-btn"
+				title="Insert image"
+				onclick={() => openImageDialog("insert")}
+			>
+				Image
+			</button>
+			<span class="ed-tb-sep" aria-hidden="true"></span>
+			<button
+				type="button"
+				class="ed-tb-btn"
+				disabled={!(editor?.can().undo() ?? false)}
+				title="Undo"
+				onclick={() => editor?.chain().focus().undo().run()}
+			>
+				↶
+			</button>
+			<button
+				type="button"
+				class="ed-tb-btn"
+				disabled={!(editor?.can().redo() ?? false)}
+				title="Redo"
+				onclick={() => editor?.chain().focus().redo().run()}
+			>
+				↷
+			</button>
+		</div>
+	{/if}
+
+	{#if localBackup !== null}
+		<div class="ed-conflict ed-recovery" role="status">
+			<p>Unsaved local draft found ({relTime(localBackup.savedAt, nowTick)}).</p>
+			<button type="button" class="ed-btn ed-btn-solid" onclick={restoreLocalBackup}>
+				Restore draft
+			</button>
+			<button type="button" class="ed-btn ed-btn-ghost" onclick={discardLocalBackup}>
+				Discard
+			</button>
+		</div>
+	{/if}
+
 	{#if saveState === "conflict"}
 		<div class="ed-conflict" role="alert">
 			<p>
@@ -1303,12 +1692,12 @@ onDestroy(() => {
 		</div>
 	{:else if saveError !== null}
 		<div class="ed-conflict" role="alert">
-			<p>Save failed: {saveError}. Your version is intact.</p>
-			<button type="button" class="ed-btn ed-btn-ghost" onclick={reloadServer}>
-				Reload server version
-			</button>
+			<p>Save failed: {saveError}</p>
 			<button type="button" class="ed-btn ed-btn-solid" onclick={overwriteMine}>
-				Retry save with mine
+				Retry save
+			</button>
+			<button type="button" class="ed-btn ed-btn-ghost" onclick={() => (saveError = null)}>
+				Dismiss
 			</button>
 		</div>
 	{/if}
@@ -1322,13 +1711,23 @@ onDestroy(() => {
 						{#if coverSrc() !== ""}
 							<img src={coverSrc()} alt="" />
 						{/if}
-						<figcaption>
+						<figcaption class="ed-cover-actions">
 							<button
 								type="button"
 								class="ed-btn ed-btn-ghost"
 								onclick={() => openImageDialog("cover")}
 							>
 								[CHANGE COVER]
+							</button>
+							<button
+								type="button"
+								class="ed-btn ed-btn-ghost"
+								onclick={() => {
+									metaCover = "";
+									markDirty();
+								}}
+							>
+								[REMOVE]
 							</button>
 						</figcaption>
 					</figure>
@@ -1345,6 +1744,7 @@ onDestroy(() => {
 				{/if}
 				<label class="ed-title-label" for="meta-title">Title</label>
 				<input
+					bind:this={titleEl}
 					id="meta-title"
 					class="ed-title"
 					value={metaTitle}
@@ -1352,14 +1752,21 @@ onDestroy(() => {
 					placeholder="Untitled"
 					autocomplete="off"
 					oninput={(e) => onTitleInput((e.target as HTMLInputElement).value)}
+					onkeydown={(e) => {
+						if (e.key === "Enter") {
+							e.preventDefault();
+							excerptEl?.focus();
+						}
+					}}
 				/>
 				<textarea
+					bind:this={excerptEl}
 					id="meta-excerpt"
 					class="ed-subtitle"
 					value={metaExcerpt}
 					maxlength={500}
-					rows={2}
-					placeholder="A one-line summary…"
+					rows={1}
+					placeholder="Write a one-line subtitle or summary…"
 					aria-label="Excerpt"
 					oninput={(e) => {
 						const ta = e.target as HTMLTextAreaElement;
@@ -1367,20 +1774,92 @@ onDestroy(() => {
 						fitExcerpt(ta);
 						markDirty();
 					}}
+					onkeydown={(e) => {
+						if (e.key === "Enter" && !e.shiftKey) {
+							e.preventDefault();
+							editor?.chain().focus().run();
+						}
+					}}
 				/>
-				<div class="article-body ed-body" bind:this={element}></div>
+
+				<div class="ed-body-wrap">
+					{#if emptyLineTop !== null && !slashOpen && !focusMode}
+						<button
+							type="button"
+							class="ed-plus-btn"
+							style={`top: ${emptyLineTop}px;`}
+							aria-label="Insert block"
+							title="Insert block (/)"
+							onclick={() => {
+								editor?.chain().focus().run();
+								slashFrom = editor?.state.selection.from ?? 0;
+								openSlashMenu();
+							}}
+						>
+							+
+						</button>
+					{/if}
+					{#if isBodyEmpty}
+						<p class="ed-body-placeholder" aria-hidden="true">
+							Start writing, paste Markdown, drop an image, or type / to insert blocks…
+						</p>
+					{/if}
+					<div class="article-body ed-body" bind:this={element}></div>
+				</div>
+
 				{#if selectedFig !== null}
-					<div class="ed-caption-row">
-						<label for="ed-figcaption">Caption</label>
-						<input
-							id="ed-figcaption"
-							value={selectedFig.caption}
-							placeholder="ADD A CAPTION…"
-							maxlength={300}
-							autocomplete="off"
-							oninput={(e) =>
-								setFigureCaption((e.target as HTMLInputElement).value)}
-						/>
+					<div class="ed-fig-panel" role="region" aria-label="Selected figure options">
+						<div class="ed-fig-row">
+							<span class="ed-fig-label">LAYOUT</span>
+							{#each ["inline", "offset", "wide", "full", "pair", "triptych"] as layout (layout)}
+								<button
+									type="button"
+									class="ed-pill"
+									aria-pressed={selectedFig.layout === layout}
+									onclick={() => setFigureLayout(layout)}
+								>
+									{layout}
+								</button>
+							{/each}
+							<button
+								type="button"
+								class="ed-pill"
+								onclick={() => openImageDialog("insert")}
+							>
+								Replace
+							</button>
+							<button
+								type="button"
+								class="ed-pill ed-pill-danger"
+								onclick={removeSelectedFigure}
+							>
+								Remove
+							</button>
+						</div>
+						<div class="ed-caption-row">
+							<label for="ed-figalt">Alt</label>
+							<input
+								id="ed-figalt"
+								value={selectedFig.alt}
+								placeholder="Describe this image for screen readers…"
+								maxlength={200}
+								autocomplete="off"
+								oninput={(e) =>
+									setFigureAlt((e.target as HTMLInputElement).value)}
+							/>
+						</div>
+						<div class="ed-caption-row">
+							<label for="ed-figcaption">Caption</label>
+							<input
+								id="ed-figcaption"
+								value={selectedFig.caption}
+								placeholder="Add a caption…"
+								maxlength={300}
+								autocomplete="off"
+								oninput={(e) =>
+									setFigureCaption((e.target as HTMLInputElement).value)}
+							/>
+						</div>
 					</div>
 				{/if}
 			{:else}
@@ -1402,25 +1881,45 @@ onDestroy(() => {
 						MOBILE
 					</button>
 				</div>
-				{#if previewToc.length > 0}
-					<nav class="ed-preview-toc" aria-label="Table of contents">
-						<ul>
-							{#each previewToc as entry (entry.id)}
-								<li><a href={`#${entry.id}`}>{entry.text}</a></li>
-							{/each}
-						</ul>
-					</nav>
-				{/if}
 				{#if previewError !== null}
 					<p class="ed-error" role="status">{previewError}</p>
 				{:else}
-					<div
-						class="article-body ed-preview-doc"
+					<article
+						class="ed-preview-article"
 						class:ed-preview-mobile={previewWidth === "mobile"}
 					>
-						<h1 class="ed-preview-title">{metaTitle || "(untitled)"}</h1>
-						{@html previewHtml}
-					</div>
+						<header class="ed-preview-head">
+							<p class="mono ed-muted">
+								PREVIEW · {readingMinutes} MIN READ
+								{#if metaTags.length > 0}
+									{" · "}{tagLabel(metaTags[0] ?? "")}
+								{/if}
+							</p>
+							<h1 class="ed-preview-title">{metaTitle || "(untitled)"}</h1>
+							{#if metaExcerpt !== ""}
+								<p class="ed-preview-lede">{metaExcerpt}</p>
+							{/if}
+							<p class="mono ed-muted">Written by {authorName}</p>
+						</header>
+						{#if coverSrc() !== ""}
+							<div class="ed-preview-cover">
+								<img src={coverSrc()} alt="" />
+							</div>
+						{/if}
+						{#if previewToc.length > 0}
+							<nav class="ed-preview-toc" aria-label="Table of contents">
+								<p class="mono ed-muted">CONTENTS</p>
+								<ul>
+									{#each previewToc as entry (entry.id)}
+										<li><a href={`#${entry.id}`}>{entry.text}</a></li>
+									{/each}
+								</ul>
+							</nav>
+						{/if}
+						<div class="article-body ed-preview-doc">
+							{@html previewHtml}
+						</div>
+					</article>
 				{/if}
 			{/if}
 		</main>
@@ -1445,87 +1944,19 @@ onDestroy(() => {
 					</button>
 				</div>
 
-				<section aria-label="Language">
-					<h3>LANGUAGE</h3>
-					<div role="group" aria-label="Language">
-						<button
-							type="button"
-							class="ed-pill"
-							aria-pressed={metaLocale === "en"}
-							onclick={() => {
-								metaLocale = "en";
-								markDirty();
-							}}
-						>
-							en
-						</button>
-						<button
-							type="button"
-							class="ed-pill"
-							aria-pressed={metaLocale === "id"}
-							onclick={() => {
-								metaLocale = "id";
-								markDirty();
-							}}
-						>
-							id
-						</button>
-					</div>
-					<select
-						id="meta-locale"
-						aria-label="Locale"
-						class="ed-visually-hidden"
-						tabindex="-1"
-						value={metaLocale}
-						onchange={(e) => {
-							metaLocale = (e.target as HTMLSelectElement).value as "en" | "id";
-							markDirty();
-						}}
-					>
-						<option value="en">en</option>
-						<option value="id">id</option>
-					</select>
-					{#if groupId === null}
-						<p class="ed-muted">
-							{otherLocale.toUpperCase()} version: not created.
-							{#if postId !== null}
-								<button
-									type="button"
-									class="ed-link"
-									disabled={translationBusy}
-									onclick={() => void createTranslation()}
-								>
-									create translation
-								</button>
-							{/if}
-						</p>
-					{:else}
-						<p class="ed-muted">Linked group: {groupId}</p>
-					{/if}
-					<label class="ed-field">
-						<span>Link existing {otherLocale} post</span>
-						<select
-							aria-label="Link existing post"
-							value={linkTarget}
+				<section aria-label="Featured pinning">
+					<h3>LANDING PAGE</h3>
+					<label class="ed-check-row">
+						<input
+							type="checkbox"
+							checked={metaFeatured}
 							onchange={(e) => {
-								linkTarget = (e.target as HTMLSelectElement).value;
+								metaFeatured = (e.target as HTMLInputElement).checked;
+								markDirty();
 							}}
-						>
-							<option value="">—</option>
-							{#each candidates.filter((c) => c.groupId === null) as c (c.id)}
-								<option value={c.id}>{c.slug} — {c.title || "(untitled)"}</option>
-							{/each}
-						</select>
+						/>
+						<span>Pin as Featured Hero</span>
 					</label>
-					<button
-						type="button"
-						class="ed-btn ed-btn-ghost"
-						disabled={translationBusy || linkTarget === "" || postId === null}
-						onclick={() => void linkExisting()}
-					>
-						Link
-					</button>
-					{#if translationError}<p class="ed-error">{translationError}</p>{/if}
 				</section>
 
 				<section aria-label="Slug">
@@ -1546,8 +1977,7 @@ onDestroy(() => {
 					</label>
 					{#if status === "published"}
 						<p class="ed-warn" role="note">
-							Published post: changing the slug breaks existing links (no
-							redirect manager).
+							Published post: changing the slug breaks existing links.
 						</p>
 					{/if}
 				</section>
@@ -1573,10 +2003,10 @@ onDestroy(() => {
 					<ul class="ed-chips">
 						{#each metaTags as id (id)}
 							<li class="ed-chip">
-								<span>{tagSlug(id)}</span>
+								<span>{tagLabel(id)}</span>
 								<button
 									type="button"
-									aria-label={`Remove tag ${tagSlug(id)}`}
+									aria-label={`Remove tag ${tagLabel(id)}`}
 									onclick={() => removeTag(id)}
 								>
 									×
@@ -1590,21 +2020,32 @@ onDestroy(() => {
 						aria-expanded={tagPickerOpen}
 						onclick={() => (tagPickerOpen = !tagPickerOpen)}
 					>
-						+ add
+						+ add tag
 					</button>
 					{#if tagPickerOpen}
 						<label class="ed-field">
-							<span class="ed-visually-hidden">Filter tags</span>
+							<span class="ed-visually-hidden">Filter or create tag</span>
 							<input
 								value={tagFilter}
-								placeholder="filter tags…"
-								aria-label="Filter tags"
+								placeholder="filter or type new tag…"
+								aria-label="Filter or create tag"
 								autocomplete="off"
 								oninput={(e) => {
 									tagFilter = (e.target as HTMLInputElement).value;
 								}}
 							/>
 						</label>
+						{#if canCreateTag}
+							<button
+								type="button"
+								class="ed-btn ed-btn-solid ed-tag-create"
+								disabled={tagCreateBusy}
+								onclick={() => void createInlineTag()}
+							>
+								{tagCreateBusy ? "Creating…" : `+ Create "${tagFilter.trim()}"`}
+							</button>
+						{/if}
+						{#if tagCreateError}<p class="ed-error">{tagCreateError}</p>{/if}
 						<ul role="listbox" aria-label="Available tags" class="ed-taglist">
 							{#each tagSuggestions as t (t.id)}
 								<li
@@ -1619,32 +2060,15 @@ onDestroy(() => {
 										}
 									}}
 								>
-									{t.slug}
+									{t.label ?? t.slug}
 								</li>
 							{:else}
-								<li class="ed-muted">No matching tags.</li>
+								{#if !canCreateTag}
+									<li class="ed-muted">No matching tags.</li>
+								{/if}
 							{/each}
 						</ul>
 					{/if}
-					<select
-						id="meta-tags"
-						multiple
-						aria-label="Tags"
-						class="ed-visually-hidden"
-						tabindex="-1"
-						onchange={(e) => {
-							metaTags = [...(e.target as HTMLSelectElement).selectedOptions].map(
-								(o) => o.value,
-							);
-							markDirty();
-						}}
-					>
-						{#each allTags as t (t.id)}
-							<option value={t.id} selected={metaTags.includes(t.id)}>
-								{t.slug}
-							</option>
-						{/each}
-					</select>
 				</section>
 
 				<section aria-label="Publish schedule">
@@ -1713,38 +2137,31 @@ onDestroy(() => {
 
 				<section aria-label="Cover image">
 					<h3>COVER</h3>
-					<label class="ed-field">
-						<span class="ed-visually-hidden">Cover image</span>
-						<select
-							id="meta-cover"
-							aria-label="Cover image"
-							value={metaCover}
-							onchange={(e) => {
-								metaCover = (e.target as HTMLSelectElement).value;
-								markDirty();
-							}}
+					{#if coverSrc() !== ""}
+						<img class="ed-details-cover" src={coverSrc()} alt="" />
+					{/if}
+					<div class="ed-row">
+						<button
+							type="button"
+							class="ed-btn ed-btn-ghost"
+							onclick={() => openImageDialog("cover")}
 						>
-							<option value="">—</option>
-							{#each library as item (item.id)}
-								<option value={item.id}>
-									{item.id} ({item.width}×{item.height})
-								</option>
-							{/each}
-							{#each allMedia.filter((m) => !library.some((l) => l.id === m.id)) as m (m.id)}
-								<option value={m.id}>{m.id} ({m.width}×{m.height})</option>
-							{/each}
-						</select>
-					</label>
-					<button
-						type="button"
-						class="ed-btn ed-btn-ghost"
-						onclick={() => openImageDialog("cover")}
-					>
-						[CHANGE COVER]
-					</button>
+							{metaCover ? "Change cover" : "Choose cover"}
+						</button>
+						{#if metaCover !== ""}
+							<button
+								type="button"
+								class="ed-btn ed-btn-ghost"
+								onclick={() => {
+									metaCover = "";
+									markDirty();
+								}}
+							>
+								Remove
+							</button>
+						{/if}
+					</div>
 				</section>
-
-				<input id="meta-group" type="hidden" value={metaGroup ?? ""} />
 
 				<section aria-label="Share image">
 					<h3>SHARE IMAGE</h3>
@@ -1769,6 +2186,19 @@ onDestroy(() => {
 							<p class="ed-muted" role="status">{ogStatus}</p>
 						{/if}
 					{/if}
+				</section>
+
+				<section aria-label="Export">
+					<h3>EXPORT</h3>
+					<div class="ed-row">
+						<button type="button" class="ed-btn ed-btn-ghost" onclick={() => void copyMarkdown()}>
+							Copy Markdown
+						</button>
+						<button type="button" class="ed-btn ed-btn-ghost" onclick={downloadMarkdown}>
+							Download .md
+						</button>
+					</div>
+					{#if mdStatus}<p class="ed-muted" role="status">{mdStatus}</p>{/if}
 				</section>
 
 				<section aria-label="Danger zone">
@@ -1831,11 +2261,11 @@ onDestroy(() => {
 			<button
 				type="button"
 				class="ed-link"
-			onclick={() => {
-				editor?.chain().focus().run();
-				slashFrom = editor?.state.selection.from ?? 0;
-				openSlashMenu();
-			}}
+				onclick={() => {
+					editor?.chain().focus().run();
+					slashFrom = editor?.state.selection.from ?? 0;
+					openSlashMenu();
+				}}
 			>
 				/ INSERT
 			</button>
@@ -1845,7 +2275,7 @@ onDestroy(() => {
 		</span>
 	</footer>
 
-	<!-- Floating bubble menu (text selection + figure switcher) -->
+	<!-- Floating bubble menu -->
 	{#if bubblePos !== null && !previewOpen}
 		<div
 			class="ed-bubble"
@@ -1971,6 +2401,7 @@ onDestroy(() => {
 						class="ed-bubble-btn"
 						onclick={() => {
 							showLinkPopover = false;
+							refreshSelection();
 						}}
 					>
 						Cancel
@@ -2000,7 +2431,8 @@ onDestroy(() => {
 					onclick={() => pickSlashItem(item)}
 					onmouseenter={() => (slashIndex = i)}
 				>
-					{item.label}
+					<span class="ed-slash-title">{item.label}</span>
+					<span class="ed-slash-desc">{item.description}</span>
 				</button>
 			{:else}
 				<p class="ed-muted">No matches — Esc to dismiss.</p>
@@ -2008,100 +2440,127 @@ onDestroy(() => {
 		</div>
 	{/if}
 
-	<!-- Dialog-based pickers (restyled only; flows unchanged) -->
-	<dialog bind:this={linkDialog} aria-label="Edit link">
-		<form method="dialog">
-			<label>URL (http(s), mailto, or site-relative)
-				<input bind:value={linkHref} aria-label="Link URL" inputmode="url" />
+	<!-- Link dialog -->
+	<dialog bind:this={linkDialog} aria-label="Edit link" class="ed-dialog">
+		<form method="dialog" class="ed-dialog-form">
+			<h2>Insert / Edit Link</h2>
+			<label class="ed-field">
+				<span>URL (http(s), mailto, or site-relative)</span>
+				<input bind:value={linkHref} aria-label="Link URL" inputmode="url" placeholder="https://…" />
 			</label>
 			{#if linkError}<p class="ed-error">{linkError}</p>{/if}
-			<button type="button" onclick={applyLink}>Apply</button>
-			<button type="submit">Cancel</button>
+			<div class="ed-row">
+				<button type="button" class="ed-btn ed-btn-solid" onclick={applyLink}>Apply</button>
+				<button type="submit" class="ed-btn ed-btn-ghost">Cancel</button>
+			</div>
 		</form>
 	</dialog>
 
-	<dialog bind:this={pullquoteDialog} aria-label="Insert pullquote">
-		<form method="dialog">
-			<p>Inserts a pullquote block at the cursor.</p>
-			<button type="button" onclick={insertPullquote}>Insert</button>
-			<button type="submit">Cancel</button>
-		</form>
-	</dialog>
-
-	<dialog bind:this={imageDialog} aria-label="Insert image">
-		<form method="dialog">
-			<h2>Insert image</h2>
+	<!-- Visual Thumbnail Media Picker -->
+	<dialog bind:this={imageDialog} aria-label="Insert image" class="ed-dialog ed-dialog-wide">
+		<form method="dialog" class="ed-dialog-form">
+			<div class="ed-details-head">
+				<h2>{pickerMode === "cover" ? "Choose Cover Image" : "Insert Image"}</h2>
+				<button type="submit" class="ed-btn ed-btn-ghost">✕</button>
+			</div>
 			{#if libraryError}<p class="ed-error">{libraryError}</p>{/if}
-			<label>Choose from library
-				<select bind:value={pickerMediaId} aria-label="Choose image from library">
-					<option value="">—</option>
-					{#each library as item (item.id)}
-						<option value={item.id}>{item.id} ({item.width}×{item.height})</option>
-					{/each}
-					{#each allMedia.filter((m) => !library.some((l) => l.id === m.id)) as m (m.id)}
-						<option value={m.id}>{m.id} ({m.width}×{m.height})</option>
-					{/each}
-				</select>
-			</label>
-			<label>Upload new
+
+			<div class="ed-picker-top">
 				<input
-					type="file"
-					accept="image/jpeg,image/png,image/webp"
-					aria-label="Upload new image"
-					onchange={(e) => {
-						const f = (e.target as HTMLInputElement).files?.[0];
-						if (f) void pickerUpload(f);
-					}}
+					type="search"
+					class="ed-picker-search"
+					placeholder="Filter library by alt text…"
+					bind:value={pickerFilter}
 				/>
-			</label>
-			{#if pickerBusy}<p class="ed-muted">Uploading…</p>{/if}
-			<label>Alt text (required)
-				<input
-					bind:value={pickerAlt}
-					aria-label="Image alt text"
-					oninput={() => {
-						pickerAltTouched = true;
-					}}
-				/>
-			</label>
-			<label>
-				<input
-					type="checkbox"
-					bind:checked={pickerDecorative}
-					aria-label="Decorative image"
-				/>
-				Decorative (empty alt)
-			</label>
-			<label>Caption (optional)
-				<input bind:value={pickerCaption} aria-label="Image caption" />
-			</label>
-			<label>Layout
-				<select bind:value={pickerLayout} aria-label="Image layout">
-					<option value="inline">inline</option>
-					<option value="offset">offset</option>
-					<option value="wide">wide</option>
-					<option value="full">full</option>
-					<option value="pair">pair</option>
-					<option value="triptych">triptych</option>
-				</select>
-			</label>
+				<label class="ed-btn ed-btn-ghost ed-upload-label">
+					{pickerBusy ? "Uploading…" : "+ Upload new"}
+					<input
+						type="file"
+						accept="image/jpeg,image/png,image/webp"
+						aria-label="Upload new image"
+						class="ed-visually-hidden"
+						onchange={(e) => {
+							const f = (e.target as HTMLInputElement).files?.[0];
+							if (f) void pickerUpload(f);
+						}}
+					/>
+				</label>
+			</div>
+
+			<div class="ed-thumb-grid" role="listbox" aria-label="Media library">
+				{#each filteredLibrary as item (item.id)}
+					<button
+						type="button"
+						class="ed-thumb-card"
+						role="option"
+						aria-selected={pickerMediaId === item.id}
+						onclick={() => selectLibraryItem(item)}
+					>
+						<img src={previewUrl(item.id)} alt={item.altDefault || ""} loading="lazy" />
+						<span class="ed-thumb-meta">{item.width}×{item.height}</span>
+					</button>
+				{:else}
+					<p class="ed-muted">No images yet. Upload one above.</p>
+				{/each}
+			</div>
+
+			{#if pickerMode !== "cover"}
+				<div class="ed-picker-fields">
+					<label class="ed-field">
+						<span>Alt text</span>
+						<input
+							bind:value={pickerAlt}
+							aria-label="Image alt text"
+							placeholder="Describe the photo…"
+							oninput={() => {
+								pickerAltTouched = true;
+							}}
+						/>
+					</label>
+					<label class="ed-field">
+						<span>Caption (optional)</span>
+						<input bind:value={pickerCaption} aria-label="Image caption" placeholder="Shown below photo…" />
+					</label>
+					<label class="ed-field">
+						<span>Layout</span>
+						<select bind:value={pickerLayout} aria-label="Image layout">
+							<option value="inline">inline</option>
+							<option value="offset">offset</option>
+							<option value="wide">wide</option>
+							<option value="full">full</option>
+							<option value="pair">pair</option>
+							<option value="triptych">triptych</option>
+						</select>
+					</label>
+				</div>
+				<label class="ed-check-row">
+					<input
+						type="checkbox"
+						bind:checked={pickerDecorative}
+						aria-label="Decorative image"
+					/>
+					<span>Decorative image (empty alt)</span>
+				</label>
+			{/if}
+
 			{#if pickerError}<p class="ed-error">{pickerError}</p>{/if}
-			<button
-				type="button"
-				onclick={insertFromPicker}
-				disabled={pickerMediaId === "" ||
-					(pickerMode === "insert" && !pickerAltTouched && !pickerDecorative) ||
-					(pickerMode === "pair" && !pickerAltTouched && !pickerDecorative)}
-			>
-				Insert
-			</button>
-			<button type="submit">Cancel</button>
+			<div class="ed-row">
+				<button
+					type="button"
+					class="ed-btn ed-btn-solid"
+					onclick={insertFromPicker}
+					disabled={pickerMediaId === ""}
+				>
+					{pickerMode === "cover" ? "Set cover" : "Insert"}
+				</button>
+				<button type="submit" class="ed-btn ed-btn-ghost">Cancel</button>
+			</div>
 		</form>
 	</dialog>
 
 	<!-- Pre-publish checklist -->
-	<dialog bind:this={publishDialog} aria-label="Publish checklist">
-		<form method="dialog">
+	<dialog bind:this={publishDialog} aria-label="Publish checklist" class="ed-dialog">
+		<form method="dialog" class="ed-dialog-form">
 			<h2>Publish checklist</h2>
 			<ul class="ed-checklist">
 				<li aria-label={checklistTitle ? "Title present" : "Title missing"}>
@@ -2120,14 +2579,17 @@ onDestroy(() => {
 				</li>
 			</ul>
 			{#if publishError}<p class="ed-error">{publishError}</p>{/if}
-			<button
-				type="button"
-				disabled={!checklistReady || publishBusy}
-				onclick={() => void confirmPublish()}
-			>
-				{publishBusy ? "Publishing…" : "Confirm publish"}
-			</button>
-			<button type="submit">Cancel</button>
+			<div class="ed-row">
+				<button
+					type="button"
+					class="ed-btn ed-btn-solid"
+					disabled={!checklistReady || publishBusy}
+					onclick={() => void confirmPublish()}
+				>
+					{publishBusy ? "Publishing…" : "Confirm publish"}
+				</button>
+				<button type="submit" class="ed-btn ed-btn-ghost">Cancel</button>
+			</div>
 		</form>
 	</dialog>
 </div>
@@ -2152,6 +2614,47 @@ onDestroy(() => {
 		border-bottom: 1px solid var(--line);
 		background: var(--bg);
 	}
+	.ed-toolbar {
+		position: sticky;
+		top: 2.85rem;
+		z-index: 25;
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: center;
+		gap: 0.25rem;
+		padding: 0.4rem 1rem;
+		border-bottom: 1px solid var(--line);
+		background: var(--surface, var(--bg));
+	}
+	.ed-tb-btn {
+		font-family: var(--font-mono, monospace);
+		font-size: 0.72rem;
+		padding: 0.28rem 0.55rem;
+		border: 1px solid transparent;
+		border-radius: 0.25rem;
+		background: transparent;
+		color: var(--ink);
+		cursor: pointer;
+	}
+	.ed-tb-btn:hover:not(:disabled) {
+		border-color: var(--line);
+		background: var(--bg);
+	}
+	.ed-tb-btn[aria-pressed="true"] {
+		background: var(--ink);
+		color: var(--bg);
+	}
+	.ed-tb-btn:disabled {
+		opacity: 0.35;
+		cursor: not-allowed;
+	}
+	.ed-tb-sep {
+		width: 1px;
+		height: 1.1rem;
+		background: var(--line);
+		margin-inline: 0.25rem;
+	}
 	.ed-back {
 		font-family: var(--font-mono, monospace);
 		font-size: 0.75rem;
@@ -2164,25 +2667,30 @@ onDestroy(() => {
 		flex: 1;
 		text-align: center;
 		font-family: var(--font-mono, monospace);
-		font-size: 0.75rem;
+		font-size: 0.72rem;
 		letter-spacing: 0.08em;
 		color: var(--muted);
 		margin: 0;
 	}
+	.ed-featured-pill {
+		color: var(--ink);
+		font-weight: 500;
+	}
 	.ed-top-actions {
 		display: flex;
-		gap: 0.5rem;
+		gap: 0.45rem;
 		align-items: center;
 	}
 	.ed-btn {
 		font-family: var(--font-mono, monospace);
 		font-size: 0.75rem;
 		letter-spacing: 0.08em;
-		padding: 0.45rem 0.9rem;
+		padding: 0.42rem 0.85rem;
 		border: 1px solid var(--ink);
 		background: transparent;
 		color: var(--ink);
 		cursor: pointer;
+		border-radius: var(--radius, 0.25rem);
 	}
 	.ed-btn-solid {
 		background: var(--ink);
@@ -2198,8 +2706,22 @@ onDestroy(() => {
 		color: var(--bg);
 	}
 	.ed-conflict {
+		display: flex;
+		align-items: center;
+		gap: 0.75rem;
+		flex-wrap: wrap;
 		border-bottom: 1px solid var(--error, currentColor);
-		padding: 0.75rem 1rem;
+		padding: 0.65rem 1rem;
+		font-family: var(--font-mono, monospace);
+		font-size: 0.78rem;
+	}
+	.ed-conflict p {
+		margin: 0;
+		flex: 1;
+	}
+	.ed-recovery {
+		border-bottom-color: var(--ink);
+		background: var(--surface, var(--bg));
 	}
 	.ed-main {
 		display: flex;
@@ -2212,24 +2734,22 @@ onDestroy(() => {
 		width: min(100%, calc(68ch + 2rem));
 		min-width: 0;
 		padding: 2rem 1rem 6rem;
-		/* Guarantee viewport-scale room so the canvas grows with content
-		   instead of reading as a cramped box. No max-height/overflow-y
-		   here: inner scrollbars are the bug, page scroll owns growth. */
 		min-height: calc(100dvh - 12rem);
-		/* Backstop: keep viewport-wide .layout-full math inside the
-		   sidebar-offset admin canvas. clip (not hidden) so nothing
-		   re-anchors; canvas holds no fixed/sticky descendants. */
 		overflow-x: clip;
 	}
 	.ed-body .layout-full {
-		/* Editor-only: full renders container-width here. Published
-		   output is byte-identical (article.css untouched). */
 		margin-inline: 0;
 	}
 	.ed-cover img {
 		width: 100%;
 		height: auto;
 		display: block;
+		border-radius: var(--radius, 0.25rem);
+	}
+	.ed-cover-actions {
+		display: flex;
+		gap: 0.5rem;
+		margin-top: 0.5rem;
 	}
 	.ed-cover-empty {
 		margin: 0 0 1rem;
@@ -2246,7 +2766,7 @@ onDestroy(() => {
 		border: none;
 		background: transparent;
 		color: var(--ink);
-		font-family: var(--font-serif, serif);
+		font-family: var(--font-display, serif);
 		font-size: clamp(2rem, 5vw, 3rem);
 		font-weight: 500;
 		line-height: 1.1;
@@ -2254,15 +2774,14 @@ onDestroy(() => {
 		margin: 0 0 0.5rem;
 	}
 	.ed-title:focus {
-		outline: 1px solid var(--rule, currentColor);
-		outline-offset: 4px;
+		outline: none;
 	}
 	.ed-subtitle {
 		width: 100%;
 		border: none;
 		background: transparent;
 		color: var(--muted);
-		font-family: var(--font-serif, serif);
+		font-family: var(--font-body, serif);
 		font-style: italic;
 		font-size: 1.15rem;
 		resize: none;
@@ -2271,8 +2790,43 @@ onDestroy(() => {
 		margin: 0 0 2rem;
 	}
 	.ed-subtitle:focus {
-		outline: 1px solid var(--rule, currentColor);
-		outline-offset: 4px;
+		outline: none;
+	}
+	.ed-body-wrap {
+		position: relative;
+	}
+	.ed-body-placeholder {
+		position: absolute;
+		top: 0;
+		left: 0;
+		pointer-events: none;
+		color: var(--muted);
+		opacity: 0.65;
+		font-style: italic;
+		margin: 0;
+	}
+	.ed-plus-btn {
+		position: fixed;
+		left: max(0.75rem, calc(50% - 34ch - 1.75rem));
+		width: 1.5rem;
+		height: 1.5rem;
+		border-radius: 50%;
+		border: 1px solid var(--line);
+		background: var(--bg);
+		color: var(--muted);
+		font-family: var(--font-mono, monospace);
+		font-size: 0.95rem;
+		line-height: 1;
+		padding: 0;
+		cursor: pointer;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		z-index: 15;
+	}
+	.ed-plus-btn:hover {
+		color: var(--ink);
+		border-color: var(--ink);
 	}
 	.ed-body :global(.tiptap) {
 		min-height: 60dvh;
@@ -2280,13 +2834,39 @@ onDestroy(() => {
 	.ed-body :global(.tiptap:focus) {
 		outline: none;
 	}
+	.ed-fig-panel {
+		border: 1px solid var(--line);
+		border-radius: var(--radius, 0.25rem);
+		padding: 0.75rem;
+		margin-top: 0.75rem;
+		background: var(--surface, var(--bg));
+		display: flex;
+		flex-direction: column;
+		gap: 0.5rem;
+	}
+	.ed-fig-row {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.35rem;
+	}
+	.ed-fig-label {
+		font-family: var(--font-mono, monospace);
+		font-size: 0.7rem;
+		letter-spacing: 0.08em;
+		color: var(--muted);
+		margin-right: 0.25rem;
+	}
 	.ed-caption-row {
 		display: flex;
 		gap: 0.5rem;
 		align-items: center;
-		margin-top: 0.5rem;
 		font-family: var(--font-mono, monospace);
 		font-size: 0.75rem;
+	}
+	.ed-caption-row label {
+		min-width: 4rem;
+		color: var(--muted);
 	}
 	.ed-caption-row input {
 		flex: 1;
@@ -2302,19 +2882,14 @@ onDestroy(() => {
 		top: 0;
 		right: 0;
 		bottom: 0;
-		/* Full-height drawer paints above the sticky topbar (z-index 30);
-		   PREVIEW/DETAILS/Publish unreachable while open — CLOSE ✕ in
-		   the drawer head and Esc are the exits. Still below the slash
-		   menu and bubble (z-index 50) and native dialogs (top layer). */
 		z-index: 40;
-		width: min(22rem, 92vw);
-		max-height: none;
+		width: min(23rem, 92vw);
 		border-left: 1px solid var(--line);
 		background: var(--surface, var(--bg));
 		padding: 1rem;
 		display: flex;
 		flex-direction: column;
-		gap: 1.25rem;
+		gap: 1.2rem;
 		overflow-y: auto;
 		box-shadow: -8px 0 24px rgb(0 0 0 / 0.25);
 	}
@@ -2335,6 +2910,21 @@ onDestroy(() => {
 		display: flex;
 		justify-content: space-between;
 		align-items: center;
+	}
+	.ed-details-cover {
+		width: 100%;
+		aspect-ratio: 16 / 10;
+		object-fit: cover;
+		margin-bottom: 0.5rem;
+		border-radius: var(--radius, 0.25rem);
+	}
+	.ed-check-row {
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+		font-family: var(--font-mono, monospace);
+		font-size: 0.78rem;
+		cursor: pointer;
 	}
 	.ed-field {
 		display: flex;
@@ -2360,17 +2950,21 @@ onDestroy(() => {
 	}
 	.ed-pill {
 		font-family: var(--font-mono, monospace);
-		font-size: 0.75rem;
-		padding: 0.3rem 0.8rem;
+		font-size: 0.72rem;
+		padding: 0.25rem 0.65rem;
 		border: 1px solid var(--ink);
 		background: transparent;
 		color: var(--ink);
 		cursor: pointer;
-		margin-right: 0.4rem;
+		border-radius: var(--radius, 0.25rem);
 	}
 	.ed-pill[aria-pressed="true"] {
 		background: var(--ink);
 		color: var(--bg);
+	}
+	.ed-pill-danger {
+		border-color: var(--error, #b91c1c);
+		color: var(--error, #b91c1c);
 	}
 	.ed-muted {
 		font-family: var(--font-mono, monospace);
@@ -2397,11 +2991,16 @@ onDestroy(() => {
 		text-decoration: underline;
 		cursor: pointer;
 	}
+	.ed-row {
+		display: flex;
+		gap: 0.5rem;
+		flex-wrap: wrap;
+	}
 	.ed-chips {
-		list-style: none;
 		display: flex;
 		flex-wrap: wrap;
-		gap: 0.4rem;
+		gap: 0.35rem;
+		list-style: none;
 		padding: 0;
 		margin: 0 0 0.5rem;
 	}
@@ -2409,111 +3008,93 @@ onDestroy(() => {
 		display: inline-flex;
 		align-items: center;
 		gap: 0.35rem;
-		border: 1px solid var(--ink);
-		padding: 0.2rem 0.4rem 0.2rem 0.6rem;
 		font-family: var(--font-mono, monospace);
-		font-size: 0.75rem;
+		font-size: 0.72rem;
+		border: 1px solid var(--line);
+		padding: 0.2rem 0.5rem;
+		border-radius: var(--radius, 0.25rem);
 	}
 	.ed-chip button {
 		background: none;
 		border: none;
+		padding: 0;
 		color: inherit;
-		font: inherit;
 		cursor: pointer;
-		padding: 0 0.2rem;
+		min-height: 0;
+	}
+	.ed-tag-create {
+		width: 100%;
+		margin-top: 0.4rem;
+		text-align: left;
 	}
 	.ed-taglist {
 		list-style: none;
 		padding: 0;
-		margin: 0.5rem 0 0;
+		margin: 0.4rem 0 0;
 		border: 1px solid var(--line);
 		max-height: 10rem;
 		overflow-y: auto;
 	}
-	.ed-taglist li[role="option"] {
-		padding: 0.4rem 0.6rem;
+	.ed-taglist li {
+		padding: 0.35rem 0.5rem;
 		font-family: var(--font-mono, monospace);
-		font-size: 0.8rem;
+		font-size: 0.78rem;
 		cursor: pointer;
 	}
-	.ed-taglist li[role="option"]:hover,
-	.ed-taglist li[role="option"]:focus {
-		background: var(--ink);
-		color: var(--bg);
-		outline: none;
-	}
-	.ed-row {
-		display: flex;
-		gap: 0.5rem;
-	}
-	.ed-checklist {
-		list-style: none;
-		padding: 0;
-		font-family: var(--font-mono, monospace);
-		font-size: 0.8rem;
-	}
-	.ed-checklist li {
-		padding: 0.25rem 0;
+	.ed-taglist li:hover {
+		background: var(--bg);
 	}
 	.ed-bottom {
 		position: sticky;
 		bottom: 0;
-		/* Below the DETAILS slide-over (z-index 20) so the drawer's bottom
-		   rows stay clickable; still above canvas content. Topbar stays 30. */
-		z-index: 10;
+		z-index: 20;
 		display: flex;
 		justify-content: space-between;
-		gap: 1rem;
+		align-items: center;
 		padding: 0.5rem 1rem;
 		border-top: 1px solid var(--line);
 		background: var(--bg);
 		font-family: var(--font-mono, monospace);
-		font-size: 0.75rem;
-		letter-spacing: 0.06em;
+		font-size: 0.72rem;
+		letter-spacing: 0.08em;
 		color: var(--muted);
 	}
 	.ed-bottom-actions {
 		display: flex;
 		gap: 1rem;
 	}
-	.ed-bottom .ed-link {
-		font: inherit;
-		letter-spacing: inherit;
-	}
 	.ed-bubble {
 		position: fixed;
-		z-index: 50;
 		transform: translate(-50%, calc(-100% - 8px));
+		z-index: 50;
 		display: flex;
-		gap: 0.15rem;
+		flex-wrap: wrap;
+		gap: 0.2rem;
+		padding: 0.3rem;
 		background: var(--ink);
 		color: var(--bg);
-		padding: 0.25rem;
-		border: 1px solid var(--ink);
+		border-radius: var(--radius, 0.25rem);
+		box-shadow: 0 4px 16px rgb(0 0 0 / 0.25);
 	}
 	.ed-bubble-btn {
-		background: transparent;
-		border: none;
-		color: inherit;
 		font-family: var(--font-mono, monospace);
-		font-size: 0.75rem;
-		padding: 0.35rem 0.55rem;
+		font-size: 0.72rem;
+		padding: 0.25rem 0.5rem;
+		background: transparent;
+		color: var(--bg);
+		border: none;
 		cursor: pointer;
-		white-space: nowrap;
-	}
-	.ed-bubble-btn:hover,
-	.ed-bubble-btn:focus-visible {
-		outline: 1px solid currentColor;
+		min-height: 0;
 	}
 	.ed-bubble-btn[aria-pressed="true"] {
 		text-decoration: underline;
-		text-underline-offset: 3px;
 	}
 	.ed-link-pop {
 		display: flex;
-		gap: 0.25rem;
+		gap: 0.3rem;
 		align-items: center;
-		padding-left: 0.25rem;
+		padding-left: 0.3rem;
+		border-left: 1px solid rgb(255 255 255 / 0.25);
 	}
 	.ed-link-pop input {
 		font-family: var(--font-mono, monospace);
@@ -2521,44 +3102,135 @@ onDestroy(() => {
 		background: var(--bg);
 		color: var(--ink);
 		border: 1px solid var(--line);
-		padding: 0.3rem 0.4rem;
-		width: 12rem;
+		padding: 0.2rem 0.4rem;
+		min-width: 12rem;
 	}
 	.ed-slash {
 		position: fixed;
 		z-index: 50;
+		width: 17.5rem;
+		max-height: 18rem;
+		overflow-y: auto;
 		background: var(--bg);
 		border: 1px solid var(--ink);
-		min-width: 14rem;
+		border-radius: var(--radius, 0.25rem);
 		padding: 0.25rem;
+		box-shadow: 0 10px 28px rgb(0 0 0 / 0.2);
+		display: flex;
+		flex-direction: column;
 	}
 	.ed-slash-item {
-		display: block;
-		width: 100%;
+		display: flex;
+		flex-direction: column;
+		align-items: flex-start;
 		text-align: left;
+		padding: 0.4rem 0.55rem;
 		background: transparent;
 		border: none;
 		color: var(--ink);
-		font-family: var(--font-mono, monospace);
-		font-size: 0.8rem;
-		padding: 0.45rem 0.6rem;
 		cursor: pointer;
+		min-height: 0;
 	}
 	.ed-slash-active {
-		background: var(--ink);
-		color: var(--bg);
+		background: var(--surface, var(--line));
 	}
-	.ed-slash-item:focus-visible {
-		outline: 2px solid var(--rule, currentColor);
-		outline-offset: -2px;
+	.ed-slash-title {
+		font-family: var(--font-mono, monospace);
+		font-size: 0.75rem;
+		font-weight: 500;
+	}
+	.ed-slash-desc {
+		font-family: var(--font-mono, monospace);
+		font-size: 0.68rem;
+		color: var(--muted);
+	}
+	.ed-dialog {
+		border: 1px solid var(--line);
+		border-radius: var(--radius, 0.25rem);
+		background: var(--bg);
+		color: var(--ink);
+		padding: 1.25rem;
+		width: min(28rem, 92vw);
+	}
+	.ed-dialog-wide {
+		width: min(44rem, 94vw);
+	}
+	.ed-dialog-form {
+		display: flex;
+		flex-direction: column;
+		gap: 0.85rem;
+	}
+	.ed-dialog-form h2 {
+		margin: 0;
+		font-size: 1.15rem;
+	}
+	.ed-picker-top {
+		display: flex;
+		gap: 0.5rem;
+		align-items: center;
+	}
+	.ed-picker-search {
+		flex: 1;
+	}
+	.ed-upload-label {
+		display: inline-block;
+	}
+	.ed-thumb-grid {
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(7.5rem, 1fr));
+		gap: 0.5rem;
+		max-height: 16rem;
+		overflow-y: auto;
+		padding: 0.25rem;
+		border: 1px solid var(--line);
+	}
+	.ed-thumb-card {
+		display: flex;
+		flex-direction: column;
+		padding: 0;
+		border: 1px solid var(--line);
+		background: var(--surface, var(--bg));
+		cursor: pointer;
+		overflow: hidden;
+		min-height: 0;
+	}
+	.ed-thumb-card[aria-selected="true"] {
+		border: 2px solid var(--ink);
+	}
+	.ed-thumb-card img {
+		width: 100%;
+		aspect-ratio: 4 / 3;
+		object-fit: cover;
+		display: block;
+	}
+	.ed-thumb-meta {
+		font-family: var(--font-mono, monospace);
+		font-size: 0.65rem;
+		color: var(--muted);
+		padding: 0.2rem 0.35rem;
+	}
+	.ed-picker-fields {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr));
+		gap: 0.5rem;
+	}
+	.ed-checklist {
+		list-style: none;
+		padding: 0;
+		margin: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 0.4rem;
+		font-family: var(--font-mono, monospace);
+		font-size: 0.82rem;
 	}
 	.ed-preview-bar {
 		display: flex;
 		gap: 0.5rem;
-		margin-bottom: 1rem;
+		margin-bottom: 1.5rem;
 	}
-	.ed-preview-doc {
-		max-width: 68ch;
+	.ed-preview-article {
+		width: 100%;
 	}
 	.ed-preview-mobile {
 		max-width: 390px;
@@ -2566,14 +3238,36 @@ onDestroy(() => {
 		border: 1px solid var(--line);
 		padding: 1rem;
 	}
+	.ed-preview-head {
+		margin-bottom: 1.5rem;
+	}
 	.ed-preview-title {
-		font-family: var(--font-serif, serif);
+		font-family: var(--font-display, serif);
+		font-size: clamp(2rem, 4.5vw, 3rem);
+		margin: 0.35rem 0 0.5rem;
+	}
+	.ed-preview-lede {
+		font-style: italic;
+		color: var(--muted);
+		font-size: 1.15rem;
+		margin: 0 0 0.5rem;
+	}
+	.ed-preview-cover img {
+		width: 100%;
+		height: auto;
+		margin-bottom: 1.5rem;
+	}
+	.ed-preview-toc {
+		border-left: 2px solid var(--line);
+		padding-left: 1rem;
+		margin-bottom: 1.5rem;
+		font-family: var(--font-mono, monospace);
+		font-size: 0.78rem;
 	}
 	.ed-preview-toc ul {
 		list-style: none;
 		padding: 0;
-		font-family: var(--font-mono, monospace);
-		font-size: 0.8rem;
+		margin: 0.35rem 0 0;
 	}
 	.ed-visually-hidden {
 		position: absolute;
@@ -2583,52 +3277,11 @@ onDestroy(() => {
 		clip: rect(0 0 0 0);
 		white-space: nowrap;
 	}
-	/* Legacy compat selects keep their ids for e2e but must never paint:
-	   clip alone still reserves a listbox in some engines, so pin them
-	   off-screen without pointer events. */
-	select.ed-visually-hidden {
-		position: fixed;
-		top: 0;
-		left: 0;
-		opacity: 0;
-		pointer-events: none;
+	.ed-focus .ed-top {
+		opacity: 0.25;
+		transition: opacity 150ms ease;
 	}
-	/* Narrow screens: the drawer is a fixed overlay at every width, so the
-	   canvas keeps full width (side-by-side crushes both at 390px). */
-	@media (max-width: 900px) {
-		.ed-main {
-			display: block;
-		}
-	}
-	.ed-focus :global(.admin-side),
-	dialog {
-		background: var(--bg);
-		color: var(--ink);
-		border: 1px solid var(--ink);
-		padding: 1.25rem;
-	}
-	dialog::backdrop {
-		background: rgb(0 0 0 / 0.4);
-	}
-	dialog label {
-		display: flex;
-		flex-direction: column;
-		gap: 0.25rem;
-		margin-bottom: 0.75rem;
-		font-family: var(--font-mono, monospace);
-		font-size: 0.8rem;
-	}
-	dialog input,
-	dialog select {
-		font: inherit;
-		background: var(--bg);
-		color: var(--ink);
-		border: 1px solid var(--line);
-		padding: 0.4rem 0.5rem;
-	}
-	dialog button {
-		font-family: var(--font-mono, monospace);
-		font-size: 0.8rem;
-		margin-right: 0.5rem;
+	.ed-focus .ed-top:hover {
+		opacity: 1;
 	}
 </style>

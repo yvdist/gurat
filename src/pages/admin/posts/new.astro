@@ -5,7 +5,7 @@ import { getEnv } from "../../../lib/env";
 import { listAllTagsService } from "../../../server/admin/service";
 import type { AccessIdentity } from "../../../server/auth/access";
 import { requireAdminPage } from "../../../server/auth/access";
-import { createDb } from "../../../server/db";
+import { createDb, getSiteProfile } from "../../../server/db";
 import { listMediaService } from "../../../server/media/service";
 
 export const prerender = false;
@@ -25,8 +25,11 @@ try {
 }
 
 const db = createDb(env.DB);
-const tags = await listAllTagsService(db);
-const mediaItems = await listMediaService(db);
+const [tags, mediaItems, profile] = await Promise.all([
+	listAllTagsService(db),
+	listMediaService(db),
+	getSiteProfile(db),
+]);
 const logoutUrl = `${env.ACCESS_TEAM_DOMAIN || "https://login.invalid"}/cdn-cgi/access/logout`;
 const emptyDoc = JSON.stringify({ type: "doc", content: [] });
 ---
@@ -38,9 +41,8 @@ const emptyDoc = JSON.stringify({ type: "doc", content: [] });
 		initialDoc={emptyDoc}
 		initialUpdatedAt={0}
 		locale="en"
-		groupId={null}
-		candidates={[]}
 		mediaBaseUrl={env.MEDIA_BASE_URL}
+		authorName={profile.authorName}
 		initialTitle=""
 		initialSlug=""
 		initialExcerpt=""
@@ -49,7 +51,8 @@ const emptyDoc = JSON.stringify({ type: "doc", content: [] });
 		initialTagIds={[]}
 		initialPublishedAt={null}
 		initialStatus="draft"
-		allTags={tags.map((t) => ({ id: t.id, slug: t.slug }))}
+		initialFeatured={false}
+		allTags={tags.map((t) => ({ id: t.id, slug: t.slug, label: t.labelEn }))}
 		allMedia={mediaItems.map((m) => ({
 			id: m.id,
 			altDefault: m.altDefault,
