@@ -3,7 +3,7 @@
 // hand-drawn underline stroke left; right mono nav WRITING ABOUT MENU +.
 // MENU + is a <button aria-expanded> opening the overlay (Step 3b).
 import type { Locale } from "../config/site";
-import { localizePath, t } from "../i18n";
+import { t } from "../i18n";
 import MenuOverlay from "./MenuOverlay.astro";
 import Wordmark from "./Wordmark.astro";
 
@@ -17,16 +17,16 @@ const { locale, path } = Astro.props;
 
 <header class="site-header">
 	<div class="page">
-		<a class="brand" href={localizePath("/", locale)} aria-label="gurat — home">
+		<a class="brand" href="/" aria-label="gurat — home">
 			<Wordmark />
 		</a>
 		<nav class="site-nav" aria-label={t(locale, "nav.primary")}>
 			<ul class="nav-links">
 				<li>
-					<a href={localizePath("/writing", locale)}>{t(locale, "nav.writing")}</a>
+					<a href="/writing">{t(locale, "nav.writing")}</a>
 				</li>
 				<li>
-					<a href={localizePath("/about", locale)}>{t(locale, "nav.about")}</a>
+					<a href="/about">{t(locale, "nav.about")}</a>
 				</li>
 			</ul>
 			<button

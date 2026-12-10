@@ -1,15 +1,17 @@
 ---
 import CoverImg from "../components/CoverImg.astro";
 import { type Locale, SITE } from "../config/site";
-import { localizePath, t } from "../i18n";
+import { t } from "../i18n";
 import Base from "../layouts/Base.astro";
-import { figureRefs, listingCoverId, rootHreflangs } from "../lib/archive";
+import { figureRefs, listingCoverId } from "../lib/archive";
 import { smallestVariantUrl } from "../lib/content/render";
 import { getEnv } from "../lib/env";
 import {
 	createDb,
+	getFeaturedPost,
 	getMediaById,
 	getPostNos,
+	getSiteProfile,
 	listPublishedPosts,
 } from "../server/db";
 import type { Media } from "../server/db/schema";
@@ -17,12 +19,19 @@ import type { Media } from "../server/db/schema";
 const locale: Locale = "en";
 const db = createDb(getEnv().DB);
 const baseUrl = getEnv().MEDIA_BASE_URL;
-const { items: posts } = await listPublishedPosts(db, { locale, limit: 10 });
-const featured = posts[0] ?? null;
-const indexPosts = posts.slice(1);
+const [featured, { items: allPosts }, profile] = await Promise.all([
+	getFeaturedPost(db),
+	listPublishedPosts(db, { limit: 12 }),
+	getSiteProfile(db),
+]);
+const indexPosts =
+	featured === null
+		? allPosts
+		: allPosts.filter((p) => p.id !== featured.id).slice(0, 9);
+const posts = featured === null ? allPosts : [featured, ...indexPosts];
 const nos = await getPostNos(
 	db,
-	locale,
+	undefined,
 	posts.map((p) => p.id),
 );
 const pad = (n: number): string => String(n).padStart(3, "0");
@@ -30,9 +39,6 @@ const tagLabel = (p: (typeof posts)[number]): string =>
 	p.tags[0] === undefined ? "" : p.tags[0].labelEn;
 const minutesUnit = t(locale, "archive.minutesUnit");
 
-// Covers resolve from body figures (seed sets no cover_media_id);
-// a post with no cover renders a title-only row — never a placeholder box.
-// First index row shows 2 photos, subsequent rows 3 (reference rhythm).
 const thumbIds = new Map<string, string[]>();
 if (featured !== null) {
 	const id = listingCoverId(featured);
@@ -46,15 +52,8 @@ for (const [i, p] of indexPosts.entries()) {
 			.map((f) => f.mediaId),
 	);
 }
-// About portrait: the fixture whose alt mentions window/light, else the
-// featured cover (EN_014 carries "Morning light on the finished desk").
-const featuredFigs = featured !== null ? figureRefs(featured.contentJson) : [];
-const portraitRef =
-	featuredFigs.find((f) => /window|light/i.test(f.alt)) ??
-	featuredFigs[0] ??
-	null;
 const wanted = new Set<string>([...thumbIds.values()].flat());
-if (portraitRef !== null) wanted.add(portraitRef.mediaId);
+if (profile.portraitMediaId !== null) wanted.add(profile.portraitMediaId);
 const media = new Map<string, Media>();
 for (const id of wanted) {
 	const m = await getMediaById(db, id);
@@ -72,8 +71,11 @@ const thumbsOf = (postId: string): Media[] => {
 const featuredThumbs = featured !== null ? thumbsOf(featured.id) : [];
 const featuredCover = featuredThumbs[0] ?? null;
 const portrait =
-	portraitRef !== null ? (media.get(portraitRef.mediaId) ?? null) : null;
-const portraitAlt = portraitRef?.alt ?? portrait?.altDefault ?? "";
+	profile.portraitMediaId !== null
+		? (media.get(profile.portraitMediaId) ?? null)
+		: null;
+const portraitAlt =
+	portrait !== null ? portrait.altDefault || profile.authorName : "";
 
 const description = t(locale, "site.intro");
 const canonical = "/";
@@ -83,7 +85,6 @@ const canonical = "/";
 	title={`${SITE.name} — ${t(locale, "site.tagline")}`}
 	description={description}
 	canonical={canonical}
-	hreflangs={rootHreflangs(canonical)}
 	locale={locale}
 	path={canonical}
 >
@@ -114,7 +115,7 @@ const canonical = "/";
 								)}
 							</p>
 							<h1 id="featured-title" class="feature-title">
-								<a href={localizePath(`/writing/${featured.slug}`, locale)}>
+								<a href={`/writing/${featured.slug}`}>
 									{featured.title}
 								</a>
 							</h1>
@@ -122,16 +123,10 @@ const canonical = "/";
 						<div>
 							<p class="feature-sub">{featured.excerpt}</p>
 							<p class="feature-actions">
-								<a
-									class="mono"
-									href={localizePath(`/writing/${featured.slug}`, locale)}
-								>
+								<a class="mono" href={`/writing/${featured.slug}`}>
 									{t(locale, "home.readEssay")}
 								</a>
-								<a
-									class="mono"
-									href={localizePath(`/writing/${featured.slug}`, locale)}
-								>
+								<a class="mono" href={`/writing/${featured.slug}`}>
 									{t(locale, "home.minutes").replace(
 										"{minutes}",
 										String(featured.readingMinutes),
@@ -146,12 +141,6 @@ const canonical = "/";
 					<section aria-labelledby="index-heading">
 						<p id="index-heading" class="mono index-head">
 							{t(locale, "home.essaysNotes")}
-							<span aria-hidden="true"> · </span>
-							<a href="/" aria-current="page">
-								EN
-							</a>
-							<span aria-hidden="true"> / </span>
-							<a href="/id/">ID</a>
 						</p>
 						{indexPosts.map((p, i) => {
 							const thumbs = thumbsOf(p.id);
@@ -186,19 +175,22 @@ const canonical = "/";
 										</span>
 									</p>
 									<h2 class="index-title">
-										<a href={localizePath(`/writing/${p.slug}`, locale)}>{p.title}</a>
+										<a href={`/writing/${p.slug}`}>{p.title}</a>
 									</h2>
 								</article>
 							);
 						})}
 						<p class="index-all">
-							<a class="mono" href={localizePath("/writing", locale)}>
+							<a class="mono" href="/writing">
 								{t(locale, "home.allWritingArrow")}
 							</a>
 						</p>
 					</section>
 
-					<section class="about-preview" aria-label={t(locale, "about.title")}>
+					<section
+						class:list={["about-preview", portrait === null && "about-preview--no-photo"]}
+						aria-label={t(locale, "about.title")}
+					>
 						{portrait !== null && (
 							<img
 								src={smallestVariantUrl(portrait, baseUrl)}
@@ -210,9 +202,9 @@ const canonical = "/";
 							/>
 						)}
 						<div>
-							<p class="mono">{t(locale, "about.title")}</p>
-							<p class="about-bio">{t(locale, "about.bio")}</p>
-							<a class="mono" href={localizePath("/about", locale)}>
+							<p class="mono">{t(locale, "about.title")} · {profile.authorName}</p>
+							<p class="about-bio">{profile.shortBio}</p>
+							<a class="mono" href="/about">
 								{t(locale, "home.more")}
 							</a>
 						</div>

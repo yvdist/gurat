@@ -7,10 +7,16 @@
 // link); footer © 2026 / GURAT — ESSAYS AND NOTES. Esc closes; focus trap
 // is a single Tab loop; opening sets aria-expanded + body{overflow:hidden}.
 import type { Locale } from "../config/site";
-import { localizePath, t } from "../i18n";
+import { t } from "../i18n";
+import { listingCoverId } from "../lib/archive";
 import { smallestVariantUrl } from "../lib/content/render";
 import { getEnv } from "../lib/env";
-import { createDb, getPostNos, listPublishedPosts } from "../server/db";
+import {
+	createDb,
+	getMediaById,
+	getPostNos,
+	listPublishedPosts,
+} from "../server/db";
 import ThemeControl from "./ThemeControl.astro";
 import Wordmark from "./Wordmark.astro";
 
@@ -21,15 +27,14 @@ interface Props {
 
 const { locale } = Astro.props;
 const db = createDb(getEnv().DB);
-const { items } = await listPublishedPosts(db, { locale, limit: 1 });
+const { items } = await listPublishedPosts(db, { limit: 1 });
 const latest = items[0] ?? null;
+const latestCoverId = latest !== null ? listingCoverId(latest) : null;
 const latestCover =
-	latest?.coverMediaId !== null && latest?.coverMediaId !== undefined
-		? await (await import("../server/db")).getMediaById(db, latest.coverMediaId)
-		: null;
+	latestCoverId !== null ? await getMediaById(db, latestCoverId) : null;
 const latestNo =
 	latest !== null
-		? ((await getPostNos(db, locale, [latest.id])).get(latest.id) ?? 1)
+		? ((await getPostNos(db, undefined, [latest.id])).get(latest.id) ?? 1)
 		: 1;
 const pad = (n: number): string => String(n).padStart(3, "0");
 const mediaBase = getEnv().MEDIA_BASE_URL;
@@ -50,36 +55,45 @@ const year = new Date().getFullYear();
 			</button>
 		</div>
 		<nav class="menu-links" aria-label={t(locale, "nav.primary")}>
-			<a href={localizePath("/writing", locale)}>
+			<a href="/writing">
 				<span class="menu-num" aria-hidden="true">01</span>
 				<span>{t(locale, "nav.writing")}</span>
 			</a>
-			<a href={localizePath("/tags", locale)}>
+			<a href="/tags">
 				<span class="menu-num" aria-hidden="true">02</span>
 				<span>{t(locale, "nav.tags")}</span>
 			</a>
-			<a href={localizePath("/about", locale)}>
+			<a href="/about">
 				<span class="menu-num" aria-hidden="true">03</span>
 				<span>{t(locale, "nav.about")}</span>
 			</a>
-			<a href={localizePath("/feed.xml", locale)}>
+			<a href="/search">
 				<span class="menu-num" aria-hidden="true">04</span>
+				<span>{t(locale, "search.title")}</span>
+			</a>
+			<a href="/feed.xml">
+				<span class="menu-num" aria-hidden="true">05</span>
 				<span>RSS</span>
 			</a>
 		</nav>
+		<form class="menu-search" method="get" action="/search" role="search">
+			<input
+				type="search"
+				name="q"
+				placeholder="Search essays and notes…"
+				aria-label={t(locale, "search.label")}
+				maxlength={100}
+			/>
+			<button type="submit" class="mono">{t(locale, "search.button")}</button>
+		</form>
 		<div class="menu-rows">
-			<p class="menu-row">
-				<a href={localizePath("/", "en")} aria-current={locale === "en" ? "page" : undefined}>EN</a>
-				<span aria-hidden="true"> / </span>
-				<a href={localizePath("/", "id")} aria-current={locale === "id" ? "page" : undefined}>ID</a>
-			</p>
 			<ThemeControl locale={locale} dark />
 		</div>
 		{
 			latest !== null && (
 				<a
 					class="menu-latest"
-					href={localizePath(`/writing/${latest.slug}`, locale)}
+					href={`/writing/${latest.slug}`}
 				>
 					<span class="mono">
 						{t(locale, "menu.latest")} · NO. {pad(latestNo)}
