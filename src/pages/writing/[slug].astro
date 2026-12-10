@@ -187,6 +187,13 @@ const jsonLd =
 					<p class="mono post-byline">
 						{t(locale, "post.writtenBy").replace("{name}", profile.authorName)}
 					</p>
+					<div class="reader-controls" role="group" aria-label="Reading preferences">
+						<button type="button" class="mono" data-font-size="sm" aria-pressed="false" title="Small text">A-</button>
+						<button type="button" class="mono" data-font-size="md" aria-pressed="true" title="Default text">A</button>
+						<button type="button" class="mono" data-font-size="lg" aria-pressed="false" title="Large text">A+</button>
+						<span class="reader-sep" aria-hidden="true">/</span>
+						<button type="button" class="mono" data-focus-reading aria-pressed="false" title="Dim chrome while reading">FOCUS</button>
+					</div>
 				</header>
 				{cover !== null && (
 					<div class="post-cover">
@@ -194,7 +201,7 @@ const jsonLd =
 					</div>
 				)}
 				<div class="post-grid">
-					<Toc locale={locale} entries={toc} />
+					<Toc locale={locale} entries={toc} minutes={minutes} />
 					<ArticleBody html={post.contentHtml} />
 					<aside class="post-sidenotes" aria-hidden="true" />
 				</div>
@@ -232,6 +239,15 @@ const jsonLd =
 					<figcaption class="mono"></figcaption>
 				</figure>
 			</dialog>
+			<button
+				type="button"
+				id="quote-pill"
+				class="quote-pill mono"
+				data-author={profile.authorName}
+				hidden
+			>
+				COPY QUOTE
+			</button>
 		</Base>
 	)
 }

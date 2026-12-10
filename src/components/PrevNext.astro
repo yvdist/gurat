@@ -1,9 +1,6 @@
 ---
 import type { Locale } from "../config/site";
-import { localizePath, t } from "../i18n";
-// Closing nav: PREVIOUS / RELATED / NEXT thumbnail cards (3-col). Each card
-// carries a cover thumb (smallestVariantUrl, lazy) or a title-only row when
-// the post has no cover. Reuses .prevnext-card classes.
+import { t } from "../i18n";
 import { smallestVariantUrl } from "../lib/content/render";
 import { getEnv } from "../lib/env";
 import type { Media } from "../server/db/schema";
@@ -25,22 +22,31 @@ interface Props {
 
 const { locale, prev, related, next, covers } = Astro.props;
 const baseUrl = getEnv().MEDIA_BASE_URL;
-const cards: { card: ClosingCard; label: string }[] = [
-	...(prev !== null ? [{ card: prev, label: t(locale, "post.prev") }] : []),
+const cards: { card: ClosingCard; label: string; nav?: "prev" | "next" }[] = [
+	...(prev !== null
+		? [{ card: prev, label: t(locale, "post.prev"), nav: "prev" as const }]
+		: []),
 	...(related !== null
 		? [{ card: related, label: t(locale, "post.related") }]
 		: []),
-	...(next !== null ? [{ card: next, label: t(locale, "post.next") }] : []),
+	...(next !== null
+		? [{ card: next, label: t(locale, "post.next"), nav: "next" as const }]
+		: []),
 ];
 ---
 
 {
 	cards.length > 0 && (
-		<nav class="prevnext" aria-label={t(locale, "post.contents")}>
-			{cards.map(({ card, label }) => {
+		<nav class="prevnext" aria-label="Adjacent essays">
+			{cards.map(({ card, label, nav }) => {
 				const media = card.coverId !== null ? covers.get(card.coverId) : undefined;
 				return (
-					<a class="prevnext-card" href={localizePath(`/writing/${card.slug}`, locale)}>
+					<a
+						class="prevnext-card"
+						href={`/writing/${card.slug}`}
+						data-nav-prev={nav === "prev" ? "true" : undefined}
+						data-nav-next={nav === "next" ? "true" : undefined}
+					>
 						{media !== undefined && (
 							<img
 								src={smallestVariantUrl(media, baseUrl)}
