@@ -115,6 +115,7 @@
 }
 .article-body .layout-full {
 	margin-inline: calc(50% - 50vw);
+	overflow: hidden;
 }
 
 .article-body .layout-full img {
@@ -197,4 +198,22 @@
 .article-body hr {
 	border: 0;
 	border-top: var(--hairline) solid var(--line);
+	transform-origin: left center;
+}
+
+.article-body hr.reveal-ready {
+	opacity: 1;
+	transform: scaleX(0);
+	transition: transform 700ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.article-body hr.reveal-ready.is-visible {
+	transform: scaleX(1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.article-body hr.reveal-ready {
+		transform: scaleX(1);
+		transition: none;
+	}
 }

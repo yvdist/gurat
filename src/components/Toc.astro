@@ -1,6 +1,5 @@
 ---
-// Table of contents: renders stored toc_json (spec §A4): contents +
-// numbered mono links.
+// Table of contents + live reading-time remaining indicator.
 import type { Locale } from "../config/site";
 import { t } from "../i18n";
 
@@ -13,14 +12,15 @@ interface TocEntry {
 interface Props {
 	locale: Locale;
 	entries: TocEntry[];
+	minutes?: number;
 }
 
-const { locale, entries } = Astro.props;
+const { locale, entries, minutes = 1 } = Astro.props;
 ---
 
-{
-	entries.length > 0 && (
-		<nav class="toc" aria-label={t(locale, "post.contents")}>
+<nav class="toc" aria-label={t(locale, "post.contents")}>
+	{entries.length > 0 && (
+		<>
 			<p class="mono">{t(locale, "post.contents")}</p>
 			<ol>
 				{entries.map((entry, i) => (
@@ -31,6 +31,14 @@ const { locale, entries } = Astro.props;
 					</li>
 				))}
 			</ol>
-		</nav>
-	)
-}
+		</>
+	)}
+	<p
+		class="mono toc-remaining"
+		data-reading-remaining
+		data-total-minutes={minutes}
+		aria-live="off"
+	>
+		~{minutes} MIN LEFT
+	</p>
+</nav>

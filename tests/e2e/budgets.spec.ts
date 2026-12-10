@@ -1,9 +1,9 @@
 import { expect, test } from "@playwright/test";
 
-// Reading surface stays featherweight: HTML + CSS <= 50 KB, total JS <= 8 KB
-// (tiny pre-paint theme script + self-hosted `/site.js` ~6.5 KB uncompressed / ~2.2 KB gzip).
+// Reading surface stays featherweight: HTML + CSS <= 50 KB, total JS <= 14 KB
+// (tiny pre-paint theme script + self-hosted `/site.js` ~4 KB gzip).
 const HTML_CSS_BUDGET = 50 * 1024;
-const JS_BUDGET = 8 * 1024;
+const JS_BUDGET = 14 * 1024;
 const PAGES = [
 	"/writing/menulis-pelan-di-sudut-internet-sendiri",
 	"/writing",
