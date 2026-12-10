@@ -56,9 +56,10 @@ export const onRequest: MiddlewareHandler = async (context, next) => {
 	} catch {
 		extra = [];
 	}
+	const mediaOrigin = mediaOriginFrom(mediaRaw);
 	const csp = isAdmin
-		? adminCsp(import.meta.env.DEV, extra)
-		: publicCsp(mediaOriginFrom(mediaRaw), extra);
+		? adminCsp(import.meta.env.DEV, extra, mediaOrigin)
+		: publicCsp(mediaOrigin, extra);
 	response.headers.set("Content-Security-Policy", csp);
 	response.headers.set("X-Request-Id", rid);
 	return response;

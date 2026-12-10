@@ -282,13 +282,13 @@ img {
 	margin-bottom: var(--space-6);
 }
 
-/* menu overlay: always near-black warm, NOT themed */
+/* menu overlay: follows active Light/Dark theme */
 .menu-overlay {
 	position: fixed;
 	inset: 0;
 	z-index: 200;
-	background: #0a0a0a;
-	color: #ececec;
+	background: var(--bg);
+	color: var(--ink);
 	overflow-y: auto;
 }
 
@@ -319,19 +319,19 @@ img {
 	letter-spacing: var(--tracking-meta);
 	background: transparent;
 	border: 0;
-	color: #9aa0a6;
+	color: var(--muted);
 	cursor: pointer;
 	min-height: var(--tap-min);
 }
 
 .menu-close:hover {
-	color: #ececec;
+	color: var(--ink);
 }
 
 .menu-links {
 	display: flex;
 	flex-direction: column;
-	border-top: 1px solid #242424;
+	border-top: var(--hairline) solid var(--line);
 }
 
 /* biome-ignore lint/style/noDescendingSpecificity: unique selector — no other rule targets `.menu-links a`, so order carries no conflict */
@@ -339,8 +339,8 @@ img {
 	align-items: baseline;
 	gap: var(--space-3);
 	padding-block: var(--space-3);
-	border-bottom: 1px solid #242424;
-	color: #ececec;
+	border-bottom: var(--hairline) solid var(--line);
+	color: var(--ink);
 	text-decoration: none;
 	font-family: var(--font-display);
 	font-size: clamp(2rem, 1rem + 5vw, 3rem);
@@ -349,14 +349,14 @@ img {
 
 /* biome-ignore lint/style/noDescendingSpecificity: unique selector — pairs only with `.menu-links a` above */
 .menu-links a:hover {
-	color: #ffffff;
+	color: var(--ink);
 }
 
 .menu-num {
 	font-family: var(--font-mono);
 	font-size: var(--font-size-meta);
 	letter-spacing: var(--tracking-meta);
-	color: #9aa0a6;
+	color: var(--muted);
 }
 
 .menu-rows {
@@ -370,35 +370,35 @@ img {
 	font-size: var(--font-size-meta);
 	text-transform: uppercase;
 	letter-spacing: var(--tracking-meta);
-	color: #9aa0a6;
+	color: var(--muted);
 	margin: 0;
 }
 
 /* biome-ignore lint/style/noDescendingSpecificity: unique selector — no other rule targets `.menu-row a`, so order carries no conflict */
 .menu-row a {
-	color: #9aa0a6;
+	color: var(--muted);
 	text-decoration: none;
 }
 
 /* biome-ignore lint/style/noDescendingSpecificity: unique selector — pairs only with `.menu-row a` above */
 .menu-row a:hover,
 .menu-row a[aria-current="page"] {
-	color: #ececec;
+	color: var(--ink);
 }
 
 .menu-rows .theme-ctl button {
-	color: #9aa0a6;
+	color: var(--muted);
 }
 
 .menu-rows .theme-ctl button[aria-pressed="true"] {
-	color: #ececec;
+	color: var(--ink);
 }
 
 .menu-latest {
 	display: flex;
 	flex-direction: column;
 	gap: var(--space-2);
-	color: #ececec;
+	color: var(--ink);
 	text-decoration: none;
 }
 
@@ -413,7 +413,7 @@ img {
 
 .menu-foot {
 	margin-top: auto;
-	color: #9aa0a6;
+	color: var(--muted);
 }
 
 /* home: photo-first editorial opening (Home reference) */
@@ -429,7 +429,7 @@ img {
 
 .feature-figure img {
 	width: 100%;
-	max-height: 82vh;
+	max-height: clamp(24rem, 68vh, 42rem);
 	object-fit: cover;
 }
 
@@ -1017,6 +1017,9 @@ img {
 .post-cover img {
 	width: 100vw;
 	max-width: none;
+	max-height: clamp(22rem, 62vh, 38rem);
+	object-fit: cover;
+	cursor: zoom-in;
 }
 
 .post-grid {
@@ -1327,19 +1330,19 @@ img {
 }
 
 .menu-search input {
-	color: #ececec;
-	border-bottom-color: #2c2c2c;
+	color: var(--ink);
+	border-bottom-color: var(--line);
 	flex: 1;
 	max-width: 24rem;
 }
 
 .menu-search input:focus {
-	border-bottom-color: #ececec;
+	border-bottom-color: var(--ink);
 }
 
 .menu-search button {
-	color: #ececec;
-	border-color: #2c2c2c;
+	color: var(--ink);
+	border-color: var(--line);
 }
 
 .search-form {
