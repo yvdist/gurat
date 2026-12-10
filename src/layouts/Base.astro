@@ -36,8 +36,8 @@ interface Props {
 	title: string;
 	description: string;
 	canonical: string;
-	hreflangs: Hreflang[];
-	locale: Locale;
+	hreflangs?: Hreflang[];
+	locale?: Locale;
 	path: string;
 	noindex?: boolean;
 	ogImage?: string;
@@ -51,8 +51,7 @@ const {
 	title,
 	description,
 	canonical,
-	hreflangs,
-	locale,
+	locale = "en",
 	path,
 	noindex = false,
 	ogImage = `${SITE.url}/og-default.png`,
@@ -62,8 +61,6 @@ const {
 	jsonLd,
 } = Astro.props;
 const fullCanonical = `${SITE.url}${canonical}`;
-const ogLocale = locale === "id" ? "id_ID" : "en_US";
-const ogLocaleAlternate = locale === "id" ? "en_US" : "id_ID";
 ---
 
 <!doctype html>
@@ -75,21 +72,12 @@ const ogLocaleAlternate = locale === "id" ? "en_US" : "id_ID";
 		{noindex && <meta name="robots" content="noindex, nofollow" />}
 		<meta name="description" content={description} />
 		<link rel="canonical" href={fullCanonical} />
-		{
-			hreflangs.map((h) => (
-				<link rel="alternate" hreflang={h.locale} href={`${SITE.url}${h.href}`} />
-			))
-		}
-		<link rel="alternate" hreflang="x-default" href={`${SITE.url}${hreflangs.find((h) => h.locale === SITE.defaultLocale)?.href ?? canonical}`} />
-		<link rel="alternate" type="application/rss+xml" hreflang="en" href={`${SITE.url}/feed.xml`} title={`${SITE.name} (en)`} />
-		<link rel="alternate" type="application/rss+xml" hreflang="id" href={`${SITE.url}/id/feed.xml`} title={`${SITE.name} (id)`} />
+		<link rel="alternate" type="application/rss+xml" href={`${SITE.url}/feed.xml`} title={SITE.name} />
 		<meta property="og:title" content={title} />
 		<meta property="og:description" content={description} />
 		<meta property="og:type" content={ogType} />
 		<meta property="og:url" content={fullCanonical} />
 		<meta property="og:site_name" content={SITE.name} />
-		<meta property="og:locale" content={ogLocale} />
-		<meta property="og:locale:alternate" content={ogLocaleAlternate} />
 		<meta property="og:image" content={ogImage} />
 		<meta property="og:image:width" content="1200" />
 		<meta property="og:image:height" content="630" />
@@ -125,7 +113,7 @@ const ogLocaleAlternate = locale === "id" ? "en_US" : "id_ID";
 			type="font/woff2"
 			crossorigin
 		/>
-		<script>
+		<script is:inline>
 			try {
 				var t = localStorage.getItem("gurat-theme");
 				document.documentElement.dataset.theme =
@@ -146,123 +134,6 @@ const ogLocaleAlternate = locale === "id" ? "en_US" : "id_ID";
 			<slot />
 		</main>
 		<Footer locale={locale} />
-		<script>
-			(function () {
-				var r = document.documentElement;
-				var sync = function (t: string): void {
-					document
-						.querySelectorAll("[data-theme-value]")
-						.forEach(function (b: Element): void {
-							b.setAttribute(
-								"aria-pressed",
-								String(b.getAttribute("data-theme-value") === t),
-							);
-						});
-				};
-				var set = function (t: string): void {
-					try {
-						localStorage.setItem("gurat-theme", t);
-					} catch (e) {}
-					r.dataset.theme = t;
-					sync(t);
-				};
-				var init: string | null = null;
-				try {
-					init = localStorage.getItem("gurat-theme");
-				} catch (e) {}
-				sync(
-					init === "light" || init === "dark"
-						? init
-						: matchMedia("(prefers-color-scheme: dark)").matches
-							? "dark"
-							: "light",
-				);
-				document
-					.querySelectorAll("[data-theme-value]")
-					.forEach(function (b: Element): void {
-						b.addEventListener("click", function (): void {
-							var v = b.getAttribute("data-theme-value");
-							if (v) set(v);
-						});
-					});
-				var overlay = document.querySelector("[data-menu-overlay]");
-				var openers = document.querySelectorAll(
-					"[data-menu-open][aria-expanded]",
-				);
-				var lastFocus: Element | null = null;
-				var openMenu = function (): void {
-					if (overlay === null) return;
-					lastFocus = document.activeElement;
-					overlay.removeAttribute("hidden");
-					document.body.style.overflow = "hidden";
-					openers.forEach(function (o: Element): void {
-						o.setAttribute("aria-expanded", "true");
-					});
-					var c = overlay.querySelector("[data-menu-close]");
-					if (c instanceof HTMLElement) c.focus();
-				};
-				var closeMenu = function (): void {
-					if (overlay === null) return;
-					overlay.setAttribute("hidden", "");
-					document.body.style.overflow = "";
-					openers.forEach(function (o: Element): void {
-						o.setAttribute("aria-expanded", "false");
-					});
-					if (lastFocus instanceof HTMLElement) lastFocus.focus();
-				};
-				openers.forEach(function (o: Element): void {
-					o.addEventListener("click", openMenu);
-				});
-				if (overlay !== null) {
-					var ov = overlay;
-					ov.querySelectorAll("[data-menu-close]").forEach(function (
-						b: Element,
-					): void {
-						b.addEventListener("click", closeMenu);
-					});
-					document.addEventListener("keydown", function (e: Event): void {
-						if (!(e instanceof KeyboardEvent)) return;
-						if (e.key !== "Escape" || ov.hasAttribute("hidden")) return;
-						closeMenu();
-					});
-					ov.addEventListener("keydown", function (e: Event): void {
-						if (!(e instanceof KeyboardEvent)) return;
-						if (e.key !== "Tab") return;
-						var f = ov.querySelectorAll("a[href], button:not([disabled])");
-						if (f.length === 0) return;
-						var first = f[0];
-						var last = f[f.length - 1];
-						if (
-							e.shiftKey &&
-							document.activeElement === first &&
-							last instanceof HTMLElement
-						) {
-							e.preventDefault();
-							last.focus();
-						} else if (
-							!e.shiftKey &&
-							document.activeElement === last &&
-							first instanceof HTMLElement
-						) {
-							e.preventDefault();
-							first.focus();
-						}
-					});
-				}
-				var copy = document.querySelector("[data-copy-link]");
-				if (copy !== null) {
-					var target: Element = copy;
-					var u = target.getAttribute("data-copy-link");
-					var done = target.getAttribute("data-copied") || "copied";
-					target.addEventListener("click", function (): void {
-						if (navigator.clipboard && u) {
-							navigator.clipboard.writeText(u).then(function (): void {
-								target.textContent = done;
-							});
-						}
-					});
-				}
-			})();
-		</script>
+		<script src="/site.js" defer></script>
 	</body>
 </html>
