@@ -8,6 +8,7 @@ import type { Db } from "../../src/server/db/client";
 import { media } from "../../src/server/db/schema";
 import {
 	checkVariants,
+	type ImageKind,
 	MAX_SOURCE_BYTES,
 	parseDimensions,
 	sniffImageKind,

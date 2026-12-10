@@ -1,4 +1,6 @@
 import { env } from "cloudflare:workers";
+import type { ImagesBinding, R2Bucket } from "@cloudflare/workers-types";
+import type { ImageDeps } from "../src/images";
 import type { McpEnv } from "../src/index";
 import { createHandler } from "../src/index";
 

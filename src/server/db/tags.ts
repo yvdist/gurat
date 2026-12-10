@@ -1,4 +1,4 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { eq, inArray } from "drizzle-orm";
 import type { Locale } from "../../config/site";
 import { NotFoundError, SlugConflictError, TagInUseError } from "./admin";
 import type { Db } from "./client";
@@ -9,17 +9,17 @@ export interface TagWithCount extends Tag {
 	postCount: number;
 }
 
-// Tag list for a locale; counts include only visible (published, not future) posts.
+// Tag list across all visible (published, not future) posts.
 export async function listTags(
 	db: Db,
-	locale: Locale,
+	_locale?: Locale,
 	now: number = Date.now(),
 ): Promise<TagWithCount[]> {
 	const allTags = await db.select().from(tags);
 	const visible = await db
 		.select({ id: posts.id })
 		.from(posts)
-		.where(and(eq(posts.locale, locale), visibilityFilter(now)));
+		.where(visibilityFilter(now));
 	if (visible.length === 0) {
 		return allTags.map((t) => ({ ...t, postCount: 0 }));
 	}

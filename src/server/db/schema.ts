@@ -55,6 +55,7 @@ export const posts = sqliteTable(
 		// Phase 6: client-generated share image key (`og/<postId>.png` in the
 		// media bucket). Null = fall back to the static og-default.png.
 		ogImageKey: text("og_image_key"),
+		featured: integer("featured").notNull().default(0),
 		createdAt: integer("created_at").notNull(),
 		updatedAt: integer("updated_at").notNull(),
 	},
@@ -95,8 +96,15 @@ export const postMedia = sqliteTable(
 	(t) => [primaryKey({ columns: [t.postId, t.mediaId] })],
 );
 
+export const siteSettings = sqliteTable("site_settings", {
+	key: text("key").primaryKey(),
+	value: text("value").notNull(),
+	updatedAt: integer("updated_at").notNull(),
+});
+
 export type Media = typeof media.$inferSelect;
 export type Tag = typeof tags.$inferSelect;
 export type Post = typeof posts.$inferSelect;
 export type PostTag = typeof postTags.$inferSelect;
 export type PostMedia = typeof postMedia.$inferSelect;
+export type SiteSetting = typeof siteSettings.$inferSelect;
